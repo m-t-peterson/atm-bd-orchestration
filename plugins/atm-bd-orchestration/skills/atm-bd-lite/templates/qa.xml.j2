@@ -3,7 +3,7 @@ name: lite-qa-assignment
 version: 1.2.0
 description: QA assignment for the atm-bd-lite profile.
 format: xml
-required_variables: [task_id, phase, profile, repo, pr_number, branch, commit]
+required_variables: [provider, provider.head, provider.base, provider.checks, provider.stack_skill, task_id, phase, profile, repo, pr_number, branch, commit]
 metadata:
   type: qa-assignment
   tags: [stage:qa, profile:lite]
@@ -15,8 +15,10 @@ metadata:
     Review repository {{ repo | string | cdata_escape }}, PR {{ pr_number | string | cdata_escape }}, branch {{ branch | string | cdata_escape }}, commit {{ commit | string | cdata_escape }}.
     Read the task's acceptance criteria and
     verify each against the exact layer contents. Run the validation required by the task and inspect the
-    stack using the installed sc-gh-stack-view skill. Always pass `--repo {{ repo | string | cdata_escape }}` to GitHub PR commands;
-    the primary checkout may be a different repository. An unknown local catalog is not evidence of a defect:
+    stack{% if provider.stack_skill %} using the installed {{ provider.stack_skill | cdata_escape }} skill{% endif %}. Read the pull request's head, base and checks with these commands, which name
+    its repository because the primary checkout may be a different repository: head `{{ provider.head | replace("'{pr}'", pr_number | string) | cdata_escape }}`,
+    base `{{ provider.base | replace("'{pr}'", pr_number | string) | cdata_escape }}`, checks `{{ provider.checks | replace("'{pr}'", pr_number | string) | cdata_escape }}`.
+    An unknown local catalog is not evidence of a defect:
     verify the supplied PR base and head against the phase stack bead and report the catalog limitation.
     Report concrete evidence for every criterion.
     Land merges every layer with one merge style, `MERGE_STYLE` in the installed `scripts/atm-bd-cron.py`. Read it and

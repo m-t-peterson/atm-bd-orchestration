@@ -53,12 +53,12 @@ def make_profile(root: Path, policy: str | None = POLICY) -> Path:
     return skill / "profile.toml"
 
 
-def make_primary(root: Path, profile: str = "lite", provider: str | None = None) -> Path:
-    """A primary checkout with .atm-bd/phase-bo.toml naming `profile`."""
+def make_primary(root: Path, profile: str = "lite", provider: str | None = "gh", repo: str = "owner/repo") -> Path:
+    """A primary checkout with .atm-bd/phase-bo.toml naming `profile`, `repo` and, unless None, `provider`."""
     primary = root / "primary"
     (primary / ".atm-bd").mkdir(parents=True)
     lines = [f'profile = "{profile}"', f'profile_path = "{root / "skill" / "profile.toml"}"',
-             f'lead = "{LEAD}"', 'root = "atm-phase-bo"', 'repo = "owner/repo"']
+             f'lead = "{LEAD}"', 'root = "atm-phase-bo"', f'repo = "{repo}"']
     if provider is not None:
         lines.append(f'provider = "{provider}"')
     (primary / ".atm-bd" / "phase-bo.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")

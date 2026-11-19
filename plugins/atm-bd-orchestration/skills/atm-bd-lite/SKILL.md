@@ -25,6 +25,11 @@ checks it against the phase's provider: the phase file's `provider`, else the pr
 
 The installer registers all three hooks and the phase cron using generated launchers and verifies the registrations.
 
+The dev, fix, QA and land assignments render the phase provider's commands (clone, pull request reads, merge and
+merged readback) from `core/atm_bd_core/providers.toml`, named for the phase file's `repo`. On Azure DevOps the land
+gate is the pull request's blocking branch policies: land is assigned once at least one is evaluated and every one is
+approved or not applicable.
+
 The profile policy routes QA to `quality-mgr` with `templates/qa.xml.j2`.
 
 The phase cron (`scripts/atm-bd-cron.py`) assigns each ready bead once. Dev and fix beads go to `dev_agent` with

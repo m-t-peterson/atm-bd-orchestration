@@ -1,20 +1,19 @@
 import json
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 import tomllib
 
 import pytest
-from atm_bd_core.collect.provider import REPO_FORMS, pr_bases, remote_provider, resolve_provider, top_checks, valid_repo
+from atm_bd_core.collect.provider import (REPO_FORMS, assignment_provider, pr_bases, remote_provider,
+                                          resolve_provider, top_checks, valid_repo)
 from atm_bd_types import CheckState, FactKind
 
 
 PROVIDERS_TOML = Path(__file__).resolve().parents[2] / "atm_bd_core" / "providers.toml"
-ALLOWED_PROVIDER_KEYS = {
-    "gh": frozenset({"repo_args", "base_prefix", "failing", "pending", "passing", "hosts", "create",
-                      "checks", "base", "head"}),
-    "az": frozenset({"base_prefix", "failing", "pending", "passing", "hosts", "create", "checks", "base",
-                      "head"}),
-}
+PROVIDER_KEYS = frozenset({"repo_args", "base_prefix", "failing", "pending", "passing", "hosts",
+                           "clone_url", "stack_skill", "create", "checks", "base", "head", "merge", "merged"})
+ALLOWED_PROVIDER_KEYS = {"gh": PROVIDER_KEYS, "az": PROVIDER_KEYS}
 
 
 def _assert_provider_keys(provider_name: str, provider: dict[str, object]) -> None:
@@ -214,3 +213,64 @@ def test_azure_policy_evaluations_map_to_check_states(recorded_runner, states, e
     runner = recorded_runner({"stdout": layer.head}, {"stdout": json.dumps(states)}, {"stdout": layer.head})
     value, error = top_checks(runner, provider, layer)
     assert error is None and value is not None and value.state == expected
+
+
+def test_azure_reads_name_the_configured_organization(recorded_runner):
+    provider, error = resolve_provider(recorded_runner(), "az", "contoso/Fabrikam/web-app")
+    assert provider is not None and error is None
+    assert provider["clone_url"] == "https://dev.azure.com/contoso/Fabrikam/_git/web-app"
+    layer = SimpleNamespace(pr=7, head="a" * 40)
+    runner = recorded_runner({"stdout": layer.head}, {"stdout": '["approved"]'}, {"stdout": layer.head},
+                             {"stdout": "refs/heads/main"})
+    checks, error = top_checks(runner, provider, layer)
+    assert error is None and checks.state == CheckState.PASSING
+    bases, error = pr_bases(runner, provider, [layer])
+    assert bases is not None and error is None and bases[0].base == "main"
+    assert runner.calls[1][0] == ["az", "repos", "pr", "policy", "list", "--id", "7", "--query",
+                                  "[?configuration.isBlocking].status", "--output", "json",
+                                  "--org", "https://dev.azure.com/contoso"]
+    assert all(argv[-2:] == ["--org", "https://dev.azure.com/contoso"] for argv, _ in runner.calls)
+
+
+@pytest.mark.parametrize(("name", "repo", "form"), [
+    ("gh", "org/project/name", "is not owner/name"),
+    ("gh", "owner", "is not owner/name"),
+    ("az", "owner/repo", "is not organization/project/repository"),
+    ("az", "org//name", "is not organization/project/repository"),
+    ("az", "org/my%20project/name", "is not organization/project/repository"),
+])
+def test_repo_must_have_the_provider_form(recorded_runner, name, repo, form):
+    provider, error = resolve_provider(recorded_runner(), name, repo)
+    assert provider is None and error is not None
+    assert form in error and "set repo in the phase file" in error
+    remote = {"gh": "https://github.com/example/repo", "az": "https://dev.azure.com/example/p/_git/r"}[name]
+    provider, error = resolve_provider(recorded_runner({"stdout": remote}), None, repo)
+    assert provider is None and error is not None and form in error
+
+
+def test_every_pr_placeholder_is_a_whole_argv_element():
+    for name, provider in tomllib.loads(PROVIDERS_TOML.read_text(encoding="utf-8")).items():
+        for key in ("head", "checks", "base", "merge", "merged"):
+            assert provider[key].count("{pr}") == 1, (name, key)
+            assert all(part == "{pr}" or "{pr}" not in part for part in provider[key]), (name, key)
+
+
+@pytest.mark.parametrize(("name", "repo", "suffix", "foreign"), [
+    ("gh", "owner/repo", ["--repo", "owner/repo"], ("az ", "azure")),
+    ("az", "contoso/Fabrikam/web", ["--org", "https://dev.azure.com/contoso"], ("gh ", "github")),
+])
+def test_assignment_provider_gives_shell_ready_commands(recorded_runner, name, repo, suffix, foreign):
+    table = tomllib.loads(PROVIDERS_TOML.read_text(encoding="utf-8"))[name]
+    provider, error = resolve_provider(recorded_runner(), name, repo)
+    assert provider is not None and error is None
+    variables = assignment_provider(provider)
+    assert set(variables) == {"create", "clone_url", "head", "checks", "base", "merge", "merged", "passing",
+                              "stack_skill"}
+    assert variables["create"] == table["create"]
+    for key in ("head", "checks", "base", "merge", "merged"):
+        assert variables[key].count("'{pr}'") == 1
+        assert shlex.split(variables[key]) == [*table[key], *suffix]
+    assert json.loads(shlex.split(variables["passing"])[0]) == table["passing"]
+    assert shlex.split(variables["clone_url"]) == [provider["clone_url"]]
+    assert "{" not in variables["clone_url"]
+    assert not any(word in value for value in variables.values() for word in foreign)

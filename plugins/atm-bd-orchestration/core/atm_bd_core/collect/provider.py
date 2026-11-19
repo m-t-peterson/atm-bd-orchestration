@@ -2,6 +2,7 @@
 
 import json
 import re
+import shlex
 import tomllib
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -39,23 +40,44 @@ def remote_provider(remote, table=None):
                  if host and any(host == item or host.endswith("." + item) for item in provider["hosts"])), None)
 
 
+# Commands that name the repository: the cron's reads and the assignments' merge and merged readback.
+REPO_COMMANDS = ("head", "checks", "base", "merge", "merged")
+
+
+def _fill(text, fields):
+    """Replace each `{field}` named in `fields` in one pass; other placeholders such as `{pr}` stay."""
+    return re.sub(r"\{(\w+)\}", lambda match: fields.get(match[1], match[0]), text)
+
+
+def _repo_fields(name, repo):
+    """`repo` and each part of it named by REPO_FORMS, the placeholders of the provider's commands and clone URL."""
+    if not valid_repo(name, repo):
+        raise ValueError(f"repo {repo!r} is not {REPO_FORMS.get(name, 'a known provider form')}")
+    return {"repo": repo, **dict(zip(REPO_FORMS[name].split("/"), repo.split("/")))}
+
+
 def resolve_provider(runner, configured, repo=None):
     try:
         table = _table()
     except READ_ERRORS as error:
         return None, f"Cannot load provider command table: {error}"
-    def qualified(provider):
-        selected = dict(provider)
-        if repo and selected.get("repo_args"):
-            suffix = [part.replace("{repo}", repo) for part in selected["repo_args"]]
-            for key in ("head", "checks", "base"):
+    def qualified(name):
+        selected = dict(table[name])
+        if repo:
+            fields = _repo_fields(name, repo)
+            suffix = [_fill(part, fields) for part in selected.get("repo_args", [])]
+            for key in REPO_COMMANDS:
                 selected[key] = [*selected[key], *suffix]
+            selected["clone_url"] = _fill(selected["clone_url"], fields)
         return selected
 
     if configured:
-        if configured in table:
-            return qualified(table[configured]), None
-        return None, f"Unknown provider {configured!r}; set provider in the phase file."
+        if configured not in table:
+            return None, f"Unknown provider {configured!r}; set provider in the phase file."
+        try:
+            return qualified(configured), None
+        except ValueError as error:
+            return None, f"{error}; set repo in the phase file."
     argv = ["git", "remote", "get-url", "origin"]
     try:
         result = runner.run(argv, None)
@@ -65,9 +87,21 @@ def resolve_provider(runner, configured, repo=None):
         name = remote_provider(remote, table)
         if name is None:
             raise ValueError(f"unrecognized remote {remote!r}")
-        return qualified(table[name]), None
+        try:
+            return qualified(name), None
+        except ValueError as error:
+            return None, f"{error}; set repo in the phase file."
     except READ_ERRORS as error:
         return None, f"{error}; set provider in the phase file."
+
+
+def assignment_provider(provider):
+    """The `provider` variable of an assignment, from a provider resolved with its repo: shell-ready command
+    lines with the pull request left as the word `'{pr}'` for the template to fill, the check states that pass as a
+    quoted JSON array, the clone URL, and the stack skill QA uses (empty when the provider has none)."""
+    return {"create": provider["create"], "clone_url": shlex.quote(provider["clone_url"]),
+            **{key: shlex.join(provider[key]) for key in REPO_COMMANDS},
+            "passing": shlex.quote(json.dumps(provider["passing"])), "stack_skill": provider["stack_skill"]}
 
 
 def _argv(provider, key, pr):

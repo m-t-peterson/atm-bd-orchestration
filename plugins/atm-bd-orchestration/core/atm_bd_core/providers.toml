@@ -1,3 +1,7 @@
+# Provider commands. The cron runs the head, checks and base argv lists; atm_bd_core.collect.provider
+# .assignment_provider renders the commands for the assignment templates. `{repo}` is the phase file's `repo`, and
+# each part of collect.provider.REPO_FORMS (owner/name, organization/project/repository) is also a placeholder.
+# `{pr}` is a pull request number and always a whole argv element. `create` keeps its own placeholders for the dev.
 [gh]
 repo_args = ["--repo", "{repo}"]
 base_prefix = ""
@@ -5,20 +9,31 @@ failing = ["failure", "error", "cancelled", "timed_out", "action_required"]
 pending = ["pending", "queued", "in_progress", "expected", "waiting", "requested", ""]
 passing = ["success", "neutral", "skipped"]
 hosts = ["github.com"]
+clone_url = "https://github.com/{repo}.git"
+stack_skill = "sc-gh-stack-view"
 create = "gh pr create --base '{base}' --head '{head}' --title '{title}' --body-file '{body_file}'"
 checks = ["gh", "pr", "view", "{pr}", "--json", "statusCheckRollup", "--jq", "[.statusCheckRollup[] | .conclusion // .state // .status]"]
 base = ["gh", "pr", "view", "{pr}", "--json", "baseRefName", "--jq", ".baseRefName"]
 head = ["gh", "pr", "view", "{pr}", "--json", "headRefOid", "--jq", ".headRefOid"]
+merge = ["gh", "pr", "merge", "{pr}", "--merge"]
+merged = ["gh", "pr", "view", "{pr}", "--json", "state,mergeCommit", "--jq", "select(.state == \"MERGED\") | .mergeCommit.oid // empty"]
 
 # checks: the merge gate is the pull request's blocking branch-policy evaluations
 # (PolicyEvaluationStatus: queued, running, approved, rejected, notApplicable, broken).
+# merge completes the pull request with a merge commit; completion is asynchronous, so `merged`
+# prints the merge commit only once the status is completed and the land template polls it, bounded.
 [az]
+repo_args = ["--org", "https://dev.azure.com/{organization}"]
 base_prefix = "refs/heads/"
 failing = ["rejected", "broken"]
 pending = ["queued", "running"]
 passing = ["approved", "notapplicable"]
 hosts = ["dev.azure.com", "visualstudio.com"]
+clone_url = "https://dev.azure.com/{organization}/{project}/_git/{repository}"
+stack_skill = ""
 create = "az repos pr create --source-branch '{head}' --target-branch '{base}' --title '{title}' --description @{body_file} --output json"
 checks = ["az", "repos", "pr", "policy", "list", "--id", "{pr}", "--query", "[?configuration.isBlocking].status", "--output", "json"]
 base = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "targetRefName", "--output", "tsv"]
 head = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "lastMergeSourceCommit.commitId", "--output", "tsv"]
+merge = ["az", "repos", "pr", "update", "--id", "{pr}", "--status", "completed", "--squash", "false", "--output", "none"]
+merged = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "status == `\"completed\"` && lastMergeCommit.commitId || `\"\"`", "--output", "tsv"]

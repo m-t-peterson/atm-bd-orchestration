@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from atm_bd_core.execute import RETRY_LIMIT, Executor, Ledger
-from atm_bd_core.collect.provider import resolve_provider
+from atm_bd_core.collect.provider import assignment_provider, resolve_provider
 from atm_bd_core.tick import tick
 from atm_bd_types import Assign, CollectError, ErrorId, FactKind, Notify, PhaseFacts, Refusal, Report, TaskFact, TaskState
 from atm_bd_core import Decision, OutcomeKind, Ports, TickResult
@@ -41,8 +41,11 @@ def test_released_qa_bead_is_assigned_once_and_deduped_next_tick(tmp_path):
     template = str((tmp_path / "skill/templates/qa.xml.j2").resolve())
     assert argv == ["env", f"ATM_IDENTITY={LEAD}", "atm", "task", "assign", QA, "--as", LEAD, "--task-id",
                     "tst-1.qa", "--template", template, "--vars", "-"]
+    provider, issue = resolve_provider(Runner(), "gh", "owner/repo")
+    assert provider is not None and issue is None
     assert json.loads(stdin) == {"task_id": "tst-1.qa", "phase": "bo", "profile": "lite", "repo": "owner/repo",
-                                 "pr_number": 42, "branch": "branch-tst-1.qa", "commit": "a" * 40}
+                                 "pr_number": 42, "branch": "branch-tst-1.qa", "commit": "a" * 40,
+                                 "provider": assignment_provider(provider)}
     assert first.view.actions[0].outcome == OutcomeKind.SENT
 
     second = run(tmp_path, runner, collector)
@@ -51,11 +54,14 @@ def test_released_qa_bead_is_assigned_once_and_deduped_next_tick(tmp_path):
     assert state(tmp_path)["sent"] == ["assign:tst-1.qa"]
 
 
-@pytest.mark.parametrize("provider_name", ["gh", "az"])
-def test_dev_assignment_renders_provider_command_from_real_table(tmp_path, monkeypatch, provider_name):
+@pytest.mark.parametrize(("provider_name", "repo", "clone"), [
+    ("gh", "owner/repo", "https://github.com/owner/repo.git"),
+    ("az", "contoso/Fabrikam/web", "https://dev.azure.com/contoso/Fabrikam/_git/web"),
+])
+def test_dev_assignment_renders_provider_command_from_real_table(tmp_path, monkeypatch, provider_name, repo, clone):
     monkeypatch.setenv("ATM_TEAM", "test-team")
     make_profile(tmp_path)
-    make_primary(tmp_path, provider=provider_name)
+    make_primary(tmp_path, provider=provider_name, repo=repo)
     runner, collector = Runner(), Collector([dev_bead()])
     result = run(tmp_path, runner, collector)
     assert len(result.decision.actions) == 1
@@ -63,9 +69,9 @@ def test_dev_assignment_renders_provider_command_from_real_table(tmp_path, monke
     argv, stdin = runner.calls[0]
     assert stdin is not None
     variables = json.loads(stdin)
-    provider, issue = resolve_provider(runner, provider_name)
+    provider, issue = resolve_provider(runner, provider_name, repo)
     assert provider is not None and issue is None
-    assert variables["provider"] == {"create": provider["create"]}
+    assert variables["provider"] == assignment_provider(provider)
     assert variables["task_id"] == "tst-1.dev"
     table = tomllib.loads((Path(__file__).resolve().parents[2] / "atm_bd_core" / "providers.toml").read_text())
     assert variables["provider"]["create"] == table[provider_name]["create"]
@@ -83,8 +89,20 @@ def test_dev_assignment_renders_provider_command_from_real_table(tmp_path, monke
                .replace("'{body_file}'", "<scratch>/tst-1.dev-pr-body.md")
                .replace("{body_file}", "<scratch>/tst-1.dev-pr-body.md"))
     assert command in rendered
+    assert f'git clone --no-checkout {clone} "$ROOT"' in rendered
     if provider_name == "az":
-        assert "gh pr create" not in rendered
+        assert "gh pr create" not in rendered and "github.com" not in rendered
+
+
+def test_unresolved_provider_is_read_once_and_assignments_go_without_it(tmp_path):
+    make_profile(tmp_path)
+    make_primary(tmp_path, provider=None)
+    runner = Runner()
+    run(tmp_path, runner, Collector([qa_bead("tst-1.qa"), qa_bead("tst-2.qa")]))
+    assert [argv for argv, _ in runner.calls[:1]] == [["git", "remote", "get-url", "origin"]]
+    assigned = [json.loads(stdin or "") for _, stdin in runner.calls[1:]]
+    assert [item["task_id"] for item in assigned] == ["tst-1.qa", "tst-2.qa"]
+    assert all("provider" not in item for item in assigned)
 
 
 def test_completed_assign_is_persisted_before_a_later_command_raises(tmp_path):

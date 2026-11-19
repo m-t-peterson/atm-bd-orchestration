@@ -1,9 +1,9 @@
 ---
 name: lite-dev-assignment
-version: 1.0.0
+version: 1.1.0
 description: Lite development and stack task.
 format: xml
-required_variables: [provider, provider.create, task_id, phase, profile]
+required_variables: [provider, provider.create, provider.clone_url, task_id, phase, profile]
 metadata:
   type: dev-assignment
 ---
@@ -25,14 +25,12 @@ PHASE='{{ phase | string | cdata_escape }}'
 ROW=$(bd show "$TASK_ID" --json | jq -e '.[0]')
 BRANCH=$(printf '%s' "$ROW" | jq -er '.metadata.branch')
 STACK=$(printf '%s' "$ROW" | jq -er '.metadata.stack_bead')
-REPO=$(sed -n 's/^repo = "\([^"]*\)"/\1/p' ".atm-bd/phase-$PHASE.toml")
-test -n "$REPO"
 ROOT="${TMPDIR:-/tmp}/lite-repo-$TASK_ID"
 WORKTREE="${TMPDIR:-/tmp}/lite-work-$TASK_ID"
 bd update "$STACK" --if-assignee '' --assignee "$ATM_IDENTITY" --status in_progress
 trap 'bd update "$STACK" --if-assignee "$ATM_IDENTITY" --assignee "" --status open' EXIT
 TOP=$(bd show "$STACK" --json | jq -er '.[0].metadata | .layers[-1].branch // .trunk')
-git clone --no-checkout "https://github.com/$REPO.git" "$ROOT"
+git clone --no-checkout {{ provider.clone_url | cdata_escape }} "$ROOT"
 git -C "$ROOT" fetch origin "$TOP"
 git -C "$ROOT" worktree add -b "$BRANCH" "$WORKTREE" "origin/$TOP"
 ```

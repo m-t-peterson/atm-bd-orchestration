@@ -2,11 +2,11 @@
 import json
 import re
 import subprocess
-import tomllib
 from pathlib import Path
 
 import atm_bd_types as T
 import pytest
+from atm_bd_core.collect.provider import assignment_provider, resolve_provider
 from atm_bd_types._native import _stack
 from lite_helpers import LEAD, QA, bead, layer, load_hook, phase_file
 
@@ -17,10 +17,11 @@ PARAMS = T.Params([("qa_agent", QA), ("qa_template", "templates/qa.xml.j2"), ("d
 HEAD = "a" * 40
 
 
-def facts(*ready, tasks=(), checks=T.CheckState.PASSING, head=HEAD, layers=True, repo=True, beads=None, top=None):
+def facts(*ready, tasks=(), checks=T.CheckState.PASSING, head=HEAD, layers=True, repo=True, beads=None, top=None,
+          repo_name="example/repo"):
     top = top or layer("work", HEAD, 42)
     stack = T.StackFact(bead("stack", stage=T.Stage.STACK), _stack([top] if layers else []), "main", None)
-    phase = phase_file(lead=LEAD, repo="example/repo" if repo else None)
+    phase = phase_file(lead=LEAD, repo=repo_name if repo else None)
     return T.PhaseFacts("bo", 0, phase, tasks=None if tasks is None else list(tasks),
                         beads=[bead("dev", branch="work")] if beads is None else beads,
                         ready=list(ready), stack=stack,
@@ -105,29 +106,30 @@ def test_land_without_target_reports(repo, layers):
     assert isinstance(action, T.Report) and action.key == "cron:review:land"
 
 
+@pytest.mark.parametrize(("provider_name", "repo"), [("gh", "example/repo"), ("az", "example/project/repo")])
 @pytest.mark.parametrize("stage", [T.Stage.DEV, T.Stage.FIX, T.Stage.QA, T.Stage.LAND])
-def test_decision_vars_strictly_render_assignment(tmp_path, stage):
-    [action] = CRON.decide(facts(bead("task", stage=stage, checked_bead="dev")), PARAMS)
+def test_decision_vars_strictly_render_assignment(tmp_path, stage, provider_name, repo):
+    [action] = CRON.decide(facts(bead("task", stage=stage, checked_bead="dev"), repo_name=repo), PARAMS)
     template = Path(__file__).resolve().parents[2] / "skills/atm-bd-lite" / action.template
     values = {"task_id": action.vars.task_id, "phase": action.vars.phase, "profile": action.vars.profile}
     if action.vars.review is not None:
         review = action.vars.review
         values.update(repo=review.repo, pr_number=review.pr_number, branch=review.branch, commit=review.commit)
-    if stage in (T.Stage.DEV, T.Stage.FIX):
-        provider_table = Path(__file__).resolve().parents[2] / "core" / "atm_bd_core" / "providers.toml"
-        values["provider"] = {"create": tomllib.loads(provider_table.read_text())["gh"]["create"]}
+    provider, issue = resolve_provider(None, provider_name, repo)
+    assert provider is not None and issue is None
+    values["provider"] = assignment_provider(provider)  # what the tick's Executor adds to every Assign
     source = template.read_text()
     match = re.search(r"^required_variables:\s*\[([^]]*)\]$", source, re.MULTILINE)
     assert match is not None
     required = {item.strip() for item in match.group(1).split(",")}
-    provided = set(values)
-    if isinstance(values.get("provider"), dict):
-        provided.update(f"provider.{key}" for key in values["provider"])
-    assert provided == required
+    assert {key for key in required if not key.startswith("provider.")} == set(values)
+    assert {key.removeprefix("provider.") for key in required if key.startswith("provider.")} <= set(values["provider"])
     var_file = tmp_path / "vars.json"
     var_file.write_text(json.dumps(values))
-    subprocess.run(["sc-compose", "render", "--root", str(template.parent), "--strict", "--file", str(template), "--var-file", str(var_file)],
-                   capture_output=True, text=True, check=True, timeout=10)
+    rendered = subprocess.run(["sc-compose", "render", "--root", str(template.parent), "--strict", "--file", str(template),
+                               "--var-file", str(var_file)], capture_output=True, text=True, check=True, timeout=10).stdout
+    if provider_name == "az":
+        assert "github" not in rendered.lower() and re.search(r"\bgh ", rendered) is None
 
 
 @pytest.mark.parametrize("branch,pr", [("", 42), ("work", 0)])

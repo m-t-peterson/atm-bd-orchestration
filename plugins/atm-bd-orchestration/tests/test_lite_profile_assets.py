@@ -7,6 +7,7 @@ from pathlib import Path
 
 import atm_bd_types as T
 import pytest
+from atm_bd_core.collect.provider import assignment_provider, resolve_provider
 from atm_bd_types._native import _stack
 from lite.lite_helpers import (
     FakePhases,
@@ -108,6 +109,9 @@ def _assignment_vars(action: T.Assign) -> dict[str, object]:
     if action.vars.review is not None:
         review = action.vars.review
         values.update(repo=review.repo, pr_number=review.pr_number, branch=review.branch, commit=review.commit)
+    provider, issue = resolve_provider(None, "gh", "owner/repo")
+    assert provider is not None and issue is None
+    values["provider"] = assignment_provider(provider)  # the tick's Executor adds it to every Assign
     return values
 
 
@@ -147,7 +151,10 @@ def test_qa_assignment_template_strictly_renders_assign_vars(tmp_path: Path) -> 
     match = re.search(r"^required_variables:\s*\[([^]]*)\]$", source, re.MULTILINE)
     assert match is not None
     required = {item.strip() for item in match.group(1).split(",")}
-    assert set(variables) == required
+    provider = variables["provider"]
+    assert isinstance(provider, dict)
+    assert set(variables) | {f"provider.{key}" for key in provider} >= required
+    assert {key for key in required if not key.startswith("provider.")} == set(variables)
     var_file = tmp_path / "qa-vars.json"
     var_file.write_text(json.dumps(variables))
     rendered = _run_with_timeout(
