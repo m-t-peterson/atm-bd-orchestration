@@ -105,7 +105,7 @@ def test_land_without_target_reports(repo, layers):
     assert isinstance(action, T.Report) and action.key == "cron:review:land"
 
 
-@pytest.mark.parametrize("stage", [T.Stage.DEV, T.Stage.QA, T.Stage.LAND])
+@pytest.mark.parametrize("stage", [T.Stage.DEV, T.Stage.FIX, T.Stage.QA, T.Stage.LAND])
 def test_decision_vars_strictly_render_assignment(tmp_path, stage):
     [action] = CRON.decide(facts(bead("task", stage=stage, checked_bead="dev")), PARAMS)
     template = Path(__file__).resolve().parents[2] / "skills/atm-bd-lite" / action.template
@@ -113,7 +113,7 @@ def test_decision_vars_strictly_render_assignment(tmp_path, stage):
     if action.vars.review is not None:
         review = action.vars.review
         values.update(repo=review.repo, pr_number=review.pr_number, branch=review.branch, commit=review.commit)
-    if stage is T.Stage.DEV:
+    if stage in (T.Stage.DEV, T.Stage.FIX):
         provider_table = Path(__file__).resolve().parents[2] / "core" / "atm_bd_core" / "providers.toml"
         values["provider"] = {"create": tomllib.loads(provider_table.read_text())["gh"]["create"]}
     source = template.read_text()
@@ -134,3 +134,56 @@ def test_decision_vars_strictly_render_assignment(tmp_path, stage):
 def test_land_missing_branch_or_pr_reports(branch, pr):
     [action] = CRON.decide(facts(bead("land", stage=T.Stage.LAND), top=layer(branch, HEAD, pr)), PARAMS)
     assert isinstance(action, T.Report) and action.key == "cron:review:land"
+
+
+FIX_LAYER = layer("fix/F-1", "f" * 40, 43, "work")
+LANDING = bead("land", stage=T.Stage.LAND, sprint="sprint")
+
+
+def test_fix_bead_is_dev_work_with_the_dev_template():
+    fix = bead("F-1", stage=T.Stage.FIX, branch="fix/F-1", stack_bead="stack", sprint="sprint")
+    [action] = CRON.decide(facts(fix), PARAMS)
+    assert isinstance(action, T.Assign)
+    assert (action.to, action.bead_id, action.template) == ("dev", "F-1", "templates/dev.xml.j2")
+    assert action.vars.review is None
+
+
+def test_fix_with_a_task_is_not_assigned_again():
+    fix = bead("F-1", stage=T.Stage.FIX, branch="fix/F-1", stack_bead="stack")
+    task = T.TaskFact("F-1", "dev", T.TaskState.COMPLETE, "F-1")
+    assert CRON.decide(facts(fix, tasks=[task]), PARAMS) == []
+
+
+def after_fix(ready, *beads, tasks=(), checks_head="f" * 40):
+    """Facts once a fix layer is stacked on the sprint's dev layer."""
+    stack = T.StackFact(bead("stack", stage=T.Stage.STACK), _stack([layer("work", HEAD, 42), FIX_LAYER]), "main", None)
+    return T.PhaseFacts("bo", 0, phase_file(lead=LEAD), tasks=list(tasks), beads=list(beads), ready=[ready],
+                        stack=stack, top_checks=T.TopChecks(checks_head, T.CheckState.PASSING))
+
+
+def test_recheck_qa_reviews_the_fix_layer_once_the_fix_task_is_done():
+    recheck = bead("F-1-qa", stage=T.Stage.QA, checked_bead="F-1", sprint="sprint")
+    fix = bead("F-1", T.Status.CLOSED, stage=T.Stage.FIX, branch="fix/F-1", stack_bead="stack")
+    running = T.TaskFact("F-1", "dev", T.TaskState.ACTIVE, "F-1")
+    assert CRON.decide(after_fix(recheck, fix, tasks=[running]), PARAMS) == []
+    [action] = CRON.decide(after_fix(recheck, fix), PARAMS)
+    assert isinstance(action, T.Assign) and action.to == QA and action.bead_id == "F-1-qa"
+    review = action.vars.review
+    assert (review.pr_number, review.branch, review.commit) == (43, "fix/F-1", "f" * 40)
+
+
+def test_land_waits_for_the_recheck_of_a_fix_in_its_sprint():
+    qa = bead("qa", T.Status.CLOSED, stage=T.Stage.QA, sprint="sprint", checked_bead="dev")
+    recheck = bead("F-1-qa", stage=T.Stage.QA, sprint="sprint", checked_bead="F-1")
+    assert CRON.decide(after_fix(LANDING, qa, recheck), PARAMS) == []
+
+
+def test_land_after_a_passed_fix_targets_the_top_fix_layer():
+    qa = bead("qa", T.Status.CLOSED, stage=T.Stage.QA, sprint="sprint", checked_bead="dev")
+    recheck = bead("F-1-qa", T.Status.CLOSED, stage=T.Stage.QA, sprint="sprint", checked_bead="F-1")
+    done = [T.TaskFact("qa", QA, T.TaskState.COMPLETE, "qa"), T.TaskFact("F-1-qa", QA, T.TaskState.COMPLETE, "F-1-qa")]
+    [action] = CRON.decide(after_fix(LANDING, qa, recheck, tasks=done), PARAMS)
+    assert isinstance(action, T.Assign) and action.to == LEAD and action.bead_id == "land"
+    review = action.vars.review
+    assert (review.pr_number, review.branch, review.commit) == (43, "fix/F-1", "f" * 40)
+    assert CRON.decide(after_fix(LANDING, qa, recheck, tasks=done, checks_head=HEAD), PARAMS) == []

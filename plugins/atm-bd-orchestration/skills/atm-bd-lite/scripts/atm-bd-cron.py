@@ -1,12 +1,16 @@
-"""cron decide for lite (dev -> qa). Pure: facts in, actions out; the framework executes them.
+"""cron decide for lite (dev -> qa -> land; fix -> qa). Pure: facts in, actions out; the framework executes them.
 
 intent.md, "The close contract": "When the dev bead closes the QA bead is released and is assigned by the
 existing `atm task assign` path." Who and with what template: policy.toml params `qa_agent`, `qa_template`.
+A fix bead (a finding the QA template's pour block poured) is work like a dev bead: `dev_agent` with `dev_template`,
+stacked as a new layer. Its re-check QA bead, poured with it, is assigned like any QA bead once the fix closes.
 """
 TIMEOUT_MS = 2500
 
 from atm_bd_types import (Action, Assign, AssignVars, CheckState, Params, PhaseFacts, Report, ReviewTarget, Stage, Status,
                           TaskState)
+
+WORK = (Stage.DEV, Stage.FIX)
 
 
 def decide(facts: PhaseFacts, params: Params) -> list[Action]:
@@ -16,7 +20,7 @@ def decide(facts: PhaseFacts, params: Params) -> list[Action]:
     running = {task.task_id for task in facts.tasks if task.state != TaskState.COMPLETE}
     actions: list[Action] = []
     for bead in facts.ready or []:
-        if bead.id in existing or bead.status != Status.OPEN or bead.stage not in (Stage.DEV, Stage.QA, Stage.LAND):
+        if bead.id in existing or bead.status != Status.OPEN or bead.stage not in (*WORK, Stage.QA, Stage.LAND):
             continue
         if bead.stage == Stage.QA and bead.checked_bead in running:
             continue  # bead close may have journaled before its ATM close action failed
@@ -28,7 +32,7 @@ def decide(facts: PhaseFacts, params: Params) -> list[Action]:
                 continue  # a QA of this sprint has not finished: its bead is open or its task is not complete
         if bead.stage == Stage.QA:
             agent_key, template_key = "qa_agent", "qa_template"
-        elif bead.stage == Stage.DEV:
+        elif bead.stage in WORK:
             agent_key, template_key = "dev_agent", "dev_template"
         else:
             agent_key, template_key = "lead", "land_template"
@@ -37,7 +41,7 @@ def decide(facts: PhaseFacts, params: Params) -> list[Action]:
             actions.append(Report(f"cron:params:{bead.id}", "config", bead.id,
                                   f"policy.toml requires {agent_key} and {template_key}."))
             continue
-        if bead.stage == Stage.DEV:
+        if bead.stage in WORK:
             actions.append(Assign(f"assign:{bead.id}", agent, bead.id, template,
                                   AssignVars(bead.id, facts.phase, facts.phase_file.profile)))
             continue

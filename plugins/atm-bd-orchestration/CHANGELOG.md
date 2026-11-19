@@ -5,6 +5,9 @@
 ### Changed
 - atm-bd-lite cron (hardening): land, and a QA bead, now count only tasks that are not `complete`, and land also waits while any QA bead of its sprint is open. ATM's task list already returns only open tasks, so this does not fix a hang; it keeps the guards correct if a task read ever includes completed tasks. A bead that has a task of any state is still never assigned again.
 
+### Fixed
+- atm-bd-lite: QA findings are fixed and checked again; they were poured but never assigned, so a blocking finding held its sprint's land forever. The QA pour block gives each `stage:fix` bead the `branch` (`fix/<id>`) and `stack_bead` the dev template reads, and pours `<id>-qa`, a QA bead that re-checks the fix (`checked_bead` = the fix), blocked by the fix and blocking the same bead the finding blocks (the sprint bead, or the phase bead for a non-blocking finding). The cron assigns a ready fix bead to `dev_agent` with `dev_template`, so the fix stacks as a new layer, and the re-check like any QA bead; land waits for every QA bead of its sprint and then targets the stack top, the fix layer. The pour block skips beads that already exist, so a rerun after a failed close does not stop at the first `bd create`. `qa.xml.j2` 1.1.0.
+
 ## [0.20.2] - 2026-11-21
 
 ### Fixed

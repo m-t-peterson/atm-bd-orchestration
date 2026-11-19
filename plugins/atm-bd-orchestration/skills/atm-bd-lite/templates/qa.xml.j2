@@ -1,6 +1,6 @@
 ---
 name: lite-qa-assignment
-version: 1.0.0
+version: 1.1.0
 description: QA assignment for the atm-bd-lite profile.
 format: xml
 required_variables: [task_id, phase, profile, repo, pr_number, branch, commit]
@@ -23,7 +23,11 @@ metadata:
     otherwise file findings and close with FAIL. Follow task-close T-CLOSE-03 and T-CLOSE-04.
     The task-close hook journals the bead update; never close or modify the QA bead directly.
     For FINDINGS, write a JSON array to a file, one object per finding with `id`, `title`, `description`, and
-    boolean `blocking`. Then pour each finding and its required edge with this block (creating findings is allowed):
+    boolean `blocking`. Then pour each finding and its required edges with this block (creating findings is allowed).
+    Each finding is a `stage:fix` bead the scheduler assigns to a dev, who stacks the fix as a new layer on branch
+    `fix/<id>`; the block also pours `<id>-qa`, the QA bead that re-checks that fix once it closes. A blocking finding
+    and its re-check block the sprint bead, so the sprint does not land until the fix passes QA; a non-blocking one
+    and its re-check block the phase bead. A re-check that finds more pours the next fix the same way.
 
 ```bash
 set -euo pipefail
@@ -33,15 +37,24 @@ FINDINGS_FILE="${TMPDIR:-/tmp}/$TASK_ID-findings.json"
 ROW=$(bd show "$TASK_ID" --json | jq -e '.[0]')
 SPRINT=$(printf '%s' "$ROW" | jq -er '.metadata.sprint_bead')
 ROOT=$(printf '%s' "$ROW" | jq -er '.metadata.phase_bead')
+CHECKED=$(printf '%s' "$ROW" | jq -er '.metadata.checked_bead')
+STACK=$(bd show "$CHECKED" --json | jq -er '.[0].metadata.stack_bead')
 jq -ce '.[]' "$FINDINGS_FILE" | while IFS= read -r finding; do
   ID=$(printf '%s' "$finding" | jq -er '.id')
   TITLE=$(printf '%s' "$finding" | jq -er '.title')
   DESCRIPTION=$(printf '%s' "$finding" | jq -er '.description')
   BLOCKING=$(printf '%s' "$finding" | jq -er '.blocking | if type == "boolean" then tostring else error("blocking must be boolean") end')
-  bd create "$TITLE" --id "$ID" --force --type bug --description "$DESCRIPTION" --labels "phase-$PHASE,stage:fix" \
-    --metadata "$(jq -cn --arg sprint "$SPRINT" --arg phase "$ROOT" --argjson blocking "$BLOCKING" '{sprint_bead:$sprint,phase_bead:$phase,blocking:$blocking}')"
+  bd show "$ID" --json >/dev/null 2>&1 ||
+    bd create "$TITLE" --id "$ID" --force --type bug --description "$DESCRIPTION" --labels "phase-$PHASE,stage:fix" \
+      --metadata "$(jq -cn --arg sprint "$SPRINT" --arg phase "$ROOT" --arg stack "$STACK" --arg branch "fix/$ID" --argjson blocking "$BLOCKING" '{sprint_bead:$sprint,phase_bead:$phase,stack_bead:$stack,branch:$branch,blocking:$blocking}')"
+  bd show "$ID-qa" --json >/dev/null 2>&1 ||
+    bd create "QA: $TITLE" --id "$ID-qa" --force --type task --description "Re-check the fix for $ID: $DESCRIPTION" \
+      --acceptance "The fix layer for $ID resolves it: $DESCRIPTION" --labels "phase-$PHASE,stage:qa" \
+      --metadata "$(jq -cn --arg sprint "$SPRINT" --arg phase "$ROOT" --arg checked "$ID" '{sprint_bead:$sprint,phase_bead:$phase,checked_bead:$checked}')"
   if [ "$BLOCKING" = true ]; then TARGET="$SPRINT"; else TARGET="$ROOT"; fi
   bd dep add "$TARGET" --blocked-by "$ID"
+  bd dep add "$ID-qa" --blocked-by "$ID"
+  bd dep add "$TARGET" --blocked-by "$ID-qa"
 done
 ```
     Close with an inline report ending in a single fenced JSON verdict: PASS has `verdict` and `sha`;
