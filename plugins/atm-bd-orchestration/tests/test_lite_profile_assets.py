@@ -192,7 +192,8 @@ def test_skill_documents_profile_installer() -> None:
     assert set(profile["hooks"]) == {"task.assign", "task.start", "task.close"}
     assert "python -m atm_bd_core.install" in skill
     assert "atm-bd-lite/profile.toml" in skill
-    assert "--checkout <checkout> --repo <owner/repo>" in skill
+    assert "--checkout <checkout> --repo <repo>" in skill
+    assert "`owner/name` on GitHub and `organization/project/repository` on Azure DevOps" in skill
     assert "atm hook register" not in skill
     assert "followed by QA" in skill
     assert "does not add a sanity stage" in skill

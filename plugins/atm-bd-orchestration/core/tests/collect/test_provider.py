@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import tomllib
 
 import pytest
-from atm_bd_core.collect.provider import pr_bases, resolve_provider, top_checks
+from atm_bd_core.collect.provider import REPO_FORMS, pr_bases, remote_provider, resolve_provider, top_checks, valid_repo
 from atm_bd_types import CheckState, FactKind
 
 
@@ -165,3 +165,32 @@ def test_provider_failure_reports_exact_executed_argv(recorded_runner, step):
     assert value is None and error is not None
     assert error.argv == runner.calls[-1][0]
     assert "42" in error.argv and error.argv[-2:] == ["--repo", "owner/other-repo"]
+
+
+@pytest.mark.parametrize(("remote", "expected"), [
+    ("https://github.com/owner/repo.git", "gh"),
+    ("git@github.com:owner/repo.git", "gh"),
+    ("ssh://git@github.com/owner/repo.git", "gh"),
+    ("https://dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore", "az"),
+    ("https://RadiantDev@dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore", "az"),
+    ("git@ssh.dev.azure.com:v3/RadiantDev/RadiantSource/HitlCore", "az"),
+    ("https://radiantdev.visualstudio.com/RadiantSource/_git/HitlCore", "az"),
+    ("RadiantDev@vs-ssh.visualstudio.com:v3/RadiantDev/RadiantSource/HitlCore", "az"),
+    ("https://gitlab.example/group/project.git", None),
+    ("", None),
+])
+def test_remote_provider_matches_each_origin_form(remote, expected):
+    assert remote_provider(remote) == expected
+
+
+@pytest.mark.parametrize(("name", "repo", "expected"), [
+    ("gh", "owner/repo", True), ("gh", "org/project/repo", False), ("gh", "owner", False),
+    ("az", "org/project/repo", True), ("az", "project/repo", False), ("az", "org/project/repo/x", False),
+    ("az", "org/my project/repo", False), ("az", "org//repo", False), ("other", "owner/repo", False),
+])
+def test_valid_repo_takes_each_providers_form(name, repo, expected):
+    assert valid_repo(name, repo) is expected
+
+
+def test_every_shipped_provider_names_its_repo_form():
+    assert set(REPO_FORMS) == set(tomllib.loads(PROVIDERS_TOML.read_text(encoding="utf-8")))

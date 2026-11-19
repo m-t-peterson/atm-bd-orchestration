@@ -1,6 +1,7 @@
 """Provider reads: command names and remote matching live in providers.toml."""
 
 import json
+import re
 import tomllib
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -10,9 +11,32 @@ from atm_bd_types import CheckState, CollectError, FactKind, PrBase, TopChecks
 from ._errors import READ_ERRORS
 
 
+# The repository spelling each provider's commands and clone URL take: owner/name on GitHub, and
+# organization/project/repository on Azure DevOps (https://dev.azure.com/{organization}/{project}/_git/{repository}).
+REPO_FORMS = {"gh": "owner/name", "az": "organization/project/repository"}
+_REPO_PART = re.compile(r"[A-Za-z0-9_.-]+")
+
+
 def _table():
     with (Path(__file__).parent.parent / "providers.toml").open("rb") as stream:
         return tomllib.load(stream)
+
+
+def valid_repo(name, repo):
+    """True when `repo` is spelled in the provider's form, one name per `/`-separated part."""
+    form = REPO_FORMS.get(name)
+    parts = repo.split("/") if isinstance(repo, str) else []
+    return (form is not None and len(parts) == form.count("/") + 1
+            and all(_REPO_PART.fullmatch(part) for part in parts))
+
+
+def remote_provider(remote, table=None):
+    """The name of the provider whose hosts match the remote URL (HTTPS, ssh:// or scp-like), else None."""
+    table = _table() if table is None else table
+    remote = remote.strip().lower()
+    host = urlsplit(remote).hostname if "://" in remote else remote.split("@")[-1].split(":")[0]
+    return next((name for name, provider in table.items()
+                 if host and any(host == item or host.endswith("." + item) for item in provider["hosts"])), None)
 
 
 def resolve_provider(runner, configured, repo=None):
@@ -38,11 +62,10 @@ def resolve_provider(runner, configured, repo=None):
         if result.code:
             raise ValueError(result.stderr or f"exit {result.code}")
         remote = result.stdout.strip().lower()
-        host = urlsplit(remote).hostname if "://" in remote else remote.split("@")[-1].split(":")[0]
-        for provider in table.values():
-            if host and any(host == item or host.endswith("." + item) for item in provider["hosts"]):
-                return qualified(provider), None
-        raise ValueError(f"unrecognized remote {remote!r}")
+        name = remote_provider(remote, table)
+        if name is None:
+            raise ValueError(f"unrecognized remote {remote!r}")
+        return qualified(table[name]), None
     except READ_ERRORS as error:
         return None, f"{error}; set provider in the phase file."
 

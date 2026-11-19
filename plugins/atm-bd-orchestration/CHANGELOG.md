@@ -14,6 +14,7 @@
 - atm-bd-lite QA pour: a finding id that already exists and was not poured by the same QA bead stops the block with `FINDING.ID_REPEATED` instead of silently reusing the old (even closed) bead. Each poured bead records `found_by`, and each fix is blocked by the QA bead that found it. `qa.xml.j2` 1.2.0.
 - atm-bd-lite close hook (T-CLOSE-04): it checks each finding's `stage:fix` bead (`branch` `fix/<id>`, a `stack_bead`) and its `<id>-qa` re-check (`stage:qa`, `checked_bead` = the fix, blocking the same bead), and refreshes the re-checks with the fixes, so the cron sees every re-check before land can be assigned.
 - atm-bd-lite cron: the re-check of a non-blocking finding no longer holds its sprint's land; a fix past `ROUND_CAP` (3) fix/re-check rounds is reported once (`FIX.ROUND_CAP`) and not assigned. A QA bead given back reports once (`QA.REOPENED`) that its sprint's land waits for it.
+- The atm-bd-lite installer accepts an Azure DevOps repository (#512). `--repo` is checked against the phase's provider (the phase file's `provider`, else the provider whose hosts match the primary checkout's origin): `owner/name` for `gh`, `organization/project/repository` for `az`, so HitlCore at `https://dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore` is `--repo RadiantDev/RadiantSource/HitlCore`. A repository in another provider's form, an unknown provider or an unreadable origin is refused before the phase file changes. GitHub's `owner/name` check is unchanged.
 
 ## [0.20.2] - 2026-11-21
 
