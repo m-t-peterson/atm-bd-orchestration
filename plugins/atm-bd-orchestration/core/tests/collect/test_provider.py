@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import tomllib
@@ -50,8 +51,9 @@ def test_provider_key_guard_rejects_reintroduced_transport_and_payload(forbidden
      ["gh", "pr", "view", "5", "--json", "baseRefName", "--jq", ".baseRefName"], "success", "main"),
     ("https://dev.azure.com/example/repo",
      ["az", "repos", "pr", "show", "--id", "5", "--query", "lastMergeSourceCommit.commitId", "--output", "tsv"],
-     ["az", "repos", "pr", "status", "list", "--id", "5", "--query", "[].state", "--output", "json"],
-     ["az", "repos", "pr", "show", "--id", "5", "--query", "targetRefName", "--output", "tsv"], "succeeded", "refs/heads/main"),
+     ["az", "repos", "pr", "policy", "list", "--id", "5", "--query", "[?configuration.isBlocking].status", "--output",
+      "json"],
+     ["az", "repos", "pr", "show", "--id", "5", "--query", "targetRefName", "--output", "tsv"], "approved", "refs/heads/main"),
 ])
 def test_provider_commands_and_check_states(recorded_runner, remote, head_argv, checks_argv, base_argv, check_state, base_response):
     discover = recorded_runner({"stdout": remote})
@@ -101,7 +103,7 @@ def test_provider_states_are_isolated_and_unknown_fails_closed(recorded_runner):
     layer = SimpleNamespace(pr=5, head="a" * 40)
     for remote, valid, pending, failing, foreign in [
         ("https://github.com/example/repo", "success", "queued", "timed_out", "succeeded"),
-        ("https://dev.azure.com/example/repo", "succeeded", "notset", "failed", "success"),
+        ("https://dev.azure.com/example/repo", "approved", "queued", "rejected", "success"),
     ]:
         provider, error = resolve_provider(recorded_runner({"stdout": remote}), None)
         assert provider is not None and error is None
@@ -194,3 +196,21 @@ def test_valid_repo_takes_each_providers_form(name, repo, expected):
 
 def test_every_shipped_provider_names_its_repo_form():
     assert set(REPO_FORMS) == set(tomllib.loads(PROVIDERS_TOML.read_text(encoding="utf-8")))
+
+
+@pytest.mark.parametrize(("states", "expected"), [
+    (["approved"], CheckState.PASSING),
+    (["approved", "notApplicable"], CheckState.PASSING),
+    (["approved", "queued"], CheckState.PENDING),
+    (["running"], CheckState.PENDING),
+    (["approved", "rejected", "running"], CheckState.FAILING),
+    (["broken"], CheckState.FAILING),
+    ([], CheckState.NONE),
+])
+def test_azure_policy_evaluations_map_to_check_states(recorded_runner, states, expected):
+    provider, error = resolve_provider(recorded_runner(), "az")
+    assert provider is not None and error is None
+    layer = SimpleNamespace(pr=7, head="a" * 40)
+    runner = recorded_runner({"stdout": layer.head}, {"stdout": json.dumps(states)}, {"stdout": layer.head})
+    value, error = top_checks(runner, provider, layer)
+    assert error is None and value is not None and value.state == expected

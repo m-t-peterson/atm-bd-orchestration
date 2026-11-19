@@ -10,13 +10,15 @@ checks = ["gh", "pr", "view", "{pr}", "--json", "statusCheckRollup", "--jq", "[.
 base = ["gh", "pr", "view", "{pr}", "--json", "baseRefName", "--jq", ".baseRefName"]
 head = ["gh", "pr", "view", "{pr}", "--json", "headRefOid", "--jq", ".headRefOid"]
 
+# checks: the merge gate is the pull request's blocking branch-policy evaluations
+# (PolicyEvaluationStatus: queued, running, approved, rejected, notApplicable, broken).
 [az]
 base_prefix = "refs/heads/"
-failing = ["failed", "error"]
-pending = ["notset", "pending", "inprogress"]
-passing = ["succeeded"]
+failing = ["rejected", "broken"]
+pending = ["queued", "running"]
+passing = ["approved", "notapplicable"]
 hosts = ["dev.azure.com", "visualstudio.com"]
 create = "az repos pr create --source-branch '{head}' --target-branch '{base}' --title '{title}' --description @{body_file} --output json"
-checks = ["az", "repos", "pr", "status", "list", "--id", "{pr}", "--query", "[].state", "--output", "json"]
+checks = ["az", "repos", "pr", "policy", "list", "--id", "{pr}", "--query", "[?configuration.isBlocking].status", "--output", "json"]
 base = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "targetRefName", "--output", "tsv"]
 head = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "lastMergeSourceCommit.commitId", "--output", "tsv"]
