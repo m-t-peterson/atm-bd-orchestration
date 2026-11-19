@@ -44,11 +44,12 @@ def bead(
                  branch=branch, stack_bead=stack_bead, sprint=sprint, phase=phase, stack=ledger, checked_bead=checked_bead)
 
 
-def phase_file(profile: str = "lite", lead: str = LEAD, repo: str | None = "example/repo"):
-    root = "/lite/templates"
-    templates = [(f"{root}/{name}.md", root, b"template") for name in
+def phase_file(profile: str = "lite", lead: str = LEAD, repo: str | None = "example/repo", root: str | None = None):
+    base = "/lite/templates"
+    templates = [(f"{base}/{name}.md", base, b"template") for name in
                  ("refuse", "dev-close", "qa-pass", "qa-findings", "land-close")]
-    return _phase_file(profile, lead, templates, [] if repo is None else [("repo", repo)])
+    keys = [(key, value) for key, value in (("repo", repo), ("root", root)) if value is not None]
+    return _phase_file(profile, lead, templates, keys)
 
 
 def hook_request(

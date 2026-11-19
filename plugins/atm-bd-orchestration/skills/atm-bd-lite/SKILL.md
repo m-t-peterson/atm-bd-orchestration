@@ -32,3 +32,7 @@ QA findings are fixed, then checked again. The QA template's pour block pours ea
 carrying the dev template's `branch` (`fix/<id>`) and `stack_bead`, together with `<id>-qa`, the QA bead that re-checks
 the fix. A blocking finding and its re-check block the sprint bead, so the sprint lands only after the fix passes QA,
 and its land then targets the fix layer on top; a non-blocking one and its re-check block the phase bead.
+
+No lite step closes the phase root, and the phase cron stops only when it is closed. Once every land bead is closed
+and no dev, fix, QA or land bead or task is open, the cron reports to `lead`, once, the stack top to confirm merged
+and the `bd close` commands for the phase's remaining open beads and then the root.

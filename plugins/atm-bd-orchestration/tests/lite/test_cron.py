@@ -187,3 +187,54 @@ def test_land_after_a_passed_fix_targets_the_top_fix_layer():
     review = action.vars.review
     assert (review.pr_number, review.branch, review.commit) == (43, "fix/F-1", "f" * 40)
     assert CRON.decide(after_fix(LANDING, qa, recheck, tasks=done, checks_head=HEAD), PARAMS) == []
+
+
+ROOT = "atm-phase-bo"
+CLOSED = T.Status.CLOSED
+
+
+def landed(*beads, tasks=(), root=ROOT):
+    phase = phase_file(lead=LEAD, root=root)
+    stack = T.StackFact(bead("stack", stage=T.Stage.STACK), _stack([layer("work", HEAD, 42), FIX_LAYER]), "main", None)
+    return T.PhaseFacts("bo", 0, phase, tasks=list(tasks), beads=list(beads), ready=[], stack=stack,
+                        top_checks=T.TopChecks("f" * 40, T.CheckState.PASSING))
+
+
+def finished_phase(**changed):
+    beads = {"root": bead(ROOT, stage=T.Stage.OTHER), "sprint": bead("s-1", stage=T.Stage.OTHER),
+             "stack": bead("stack", stage=T.Stage.STACK), "dev": bead("dev", CLOSED),
+             "qa": bead("qa", CLOSED, stage=T.Stage.QA, sprint="s-1"),
+             "fix": bead("F-1", CLOSED, stage=T.Stage.FIX, sprint="s-1"),
+             "recheck": bead("F-1-qa", CLOSED, stage=T.Stage.QA, sprint="s-1"),
+             "land": bead("land", CLOSED, stage=T.Stage.LAND, sprint="s-1")}
+    beads.update(changed)
+    return [item for item in beads.values() if item is not None]
+
+
+def test_last_land_closed_reports_once_how_to_close_the_phase_root():
+    [report] = CRON.decide(landed(*finished_phase(), tasks=[T.TaskFact("land", LEAD, T.TaskState.COMPLETE, "land")]),
+                           PARAMS)
+    assert isinstance(report, T.Report)
+    assert (report.key, report.queue, report.bead_id) == (f"cron:phase-landed:{ROOT}", "phase", ROOT)
+    assert "`bd close s-1 stack`, then `bd close atm-phase-bo`" in report.text
+    assert "fix/F-1 (PR #43)" in report.text
+
+
+@pytest.mark.parametrize("changed,tasks,root", [
+    ({"land": bead("land", stage=T.Stage.LAND, sprint="s-1")}, (), ROOT),
+    ({"fix": bead("F-1", stage=T.Stage.FIX, sprint="s-1")}, (), ROOT),
+    ({"recheck": bead("F-1-qa", T.Status.IN_PROGRESS, stage=T.Stage.QA, sprint="s-1")}, (), ROOT),
+    ({}, (T.TaskFact("land", LEAD, T.TaskState.ACTIVE, "land"),), ROOT),
+    ({"root": bead(ROOT, CLOSED, stage=T.Stage.OTHER)}, (), ROOT),
+    ({"land": None}, (), ROOT),
+    ({}, (), None),
+], ids=["land-open", "fix-open", "recheck-running", "land-task-open", "root-closed", "no-land", "no-root"])
+def test_phase_landed_waits_for_every_bead_and_task(changed, tasks, root):
+    assert CRON.decide(landed(*finished_phase(**changed), tasks=tasks, root=root), PARAMS) == []
+
+
+def test_phase_landed_needs_the_bead_read():
+    facts = landed(*finished_phase())
+    unread = T.PhaseFacts("bo", 0, facts.phase_file, tasks=[], beads=None, ready=[], stack=facts.stack,
+                          top_checks=facts.top_checks)
+    assert CRON.decide(unread, PARAMS) == []
