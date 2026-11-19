@@ -5,6 +5,7 @@
 ### Fixed
 - `atm-bd` loads a phase whose code checkout is not on GitHub when GitHub reads are off (#512). With `--github off` (or `console.github = "off"`) the origin may be on any host, Azure DevOps included, and the GitHub identity is left empty; with `graphql` or `rest` a non-GitHub origin is still refused, and the fix now names `--github off`. `atm-bd queues --phase` never reads the GitHub identity and accepts any origin.
 - `atm-bd` shows an installed profile (atm-bd-lite) phase (#512). It refused the absolute `profile_path` the profile installer writes; an absolute path is now read as is and a relative one against the primary checkout, as the framework's phase loader reads it. The console's config loader also required a profile phase to name a plan and the full profile's assignment templates, which the profile installer removes; a phase naming `profile` or `profile_path` now needs only `lead` and its optional `code_checkout`.
+- The installer reads an Azure DevOps origin's repository (#512). `{{ repo_slug }}` was `_git/<repo>` for `https://[user@]dev.azure.com/<org>/<project>/_git/<repo>` and `https://<org>.visualstudio.com/<project>/_git/<repo>`, and `<project>/<repo>` for `git@ssh.dev.azure.com:v3/<org>/<project>/<repo>`; each form is now `<org>/<project>/<repo>`, the spelling the lite installer's `--repo` takes. An Azure DevOps origin in no known form, or any origin that would give `_git/<repo>`, is refused with the `origin` fix. GitHub origins read as before.
 
 ## [0.21.0] - 2026-12-02
 

@@ -1495,3 +1495,39 @@ def test_a_newer_lite_copy_belongs_to_atm_bd_and_is_kept(tmp_path, monkeypatch, 
     assert (f"atm-bd-lite 0.22.0 kept at {repo / '.claude/skills/atm-bd-lite/'}: "
             "not a copy this package distributed (atm-bd owns it)") in capsys.readouterr().out
     assert {k: (repo / k).read_bytes() for k in keys} == before
+
+
+@pytest.mark.parametrize(("origin", "slug"), [
+    ("https://github.com/owner/my-repo.git", "owner/my-repo"),
+    ("https://github.com/owner/my-repo", "owner/my-repo"),
+    ("git@github.com:owner/my-repo.git", "owner/my-repo"),
+    ("ssh://git@github.com/owner/my-repo.git", "owner/my-repo"),
+    ("https://gitlab.example/group/project.git", "group/project"),
+    ("https://dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore", "RadiantDev/RadiantSource/HitlCore"),
+    ("https://RadiantDev@dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore", "RadiantDev/RadiantSource/HitlCore"),
+    ("git@ssh.dev.azure.com:v3/RadiantDev/RadiantSource/HitlCore", "RadiantDev/RadiantSource/HitlCore"),
+    ("ssh://git@ssh.dev.azure.com/v3/RadiantDev/RadiantSource/HitlCore", "RadiantDev/RadiantSource/HitlCore"),
+    ("https://radiantdev.visualstudio.com/RadiantSource/_git/HitlCore", "radiantdev/RadiantSource/HitlCore"),
+    ("RadiantDev@vs-ssh.visualstudio.com:v3/RadiantDev/RadiantSource/HitlCore", "RadiantDev/RadiantSource/HitlCore"),
+    # An Azure DevOps origin in no known form is refused, never read as `_git/<repo>` (#512).
+    ("https://dev.azure.com/RadiantDev/RadiantSource", None),
+    ("https://dev.azure.com/RadiantDev//_git/HitlCore", None),
+    ("https://radiantdev.visualstudio.com/DefaultCollection/RadiantSource/_git/HitlCore", None),
+    ("git@ssh.dev.azure.com:RadiantDev/RadiantSource/HitlCore", None),
+    ("https://tfs.example/tfs/Collection/Project/_git/Repo", None),
+    ("", None),
+])
+def test_origin_slug_reads_github_and_azure_devops_origins(origin, slug):
+    assert installer_common.origin_slug(origin) == slug
+
+
+def test_derived_values_name_an_azure_devops_repository(tmp_path):
+    run_command(["git", "init", "-q", str(tmp_path)], check=True)
+    run_command(["git", "-C", str(tmp_path), "remote", "add", "origin",
+                 "https://RadiantDev@dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore"], check=True)
+    values = installer_common.derived_values(tmp_path, {"bead_prefix": "hitl"})
+    assert (values["repo_slug"], values["repo_name"]) == ("RadiantDev/RadiantSource/HitlCore", "HitlCore")
+    run_command(["git", "-C", str(tmp_path), "remote", "set-url", "origin",
+                 "https://dev.azure.com/RadiantDev/RadiantSource"], check=True)
+    with pytest.raises(installer_common.InstallError, match="organization/project/repository"):
+        installer_common.derived_values(tmp_path, {"bead_prefix": "hitl"})
