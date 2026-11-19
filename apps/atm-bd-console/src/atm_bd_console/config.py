@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from . import command
-from .atm_bd import REPO_CONFIG_PATH, phase_file
+from .atm_bd import REPO_CONFIG_PATH, code_checkout
 from .paths import console_config_path, state_directory
 from .result import ConfigInvalid, Err, IoFailed, NotFound, Ok, ParseFailed, Result
 from .types import DEFAULT_NOTIFICATION_SENDER, Config
@@ -41,14 +41,17 @@ def _github_repo(origin: str) -> str | None:
     return f"{owner}/{name}"
 
 
-def code_repository(root: Path, checkout: str | None) -> Result[tuple[str, str]]:
-    """Resolve the optional code checkout and its explicit GitHub repository identity."""
+def code_repository(root: Path, checkout: str | None, *, github: bool = True) -> Result[tuple[str, str]]:
+    """Resolve the optional code checkout and its explicit GitHub repository identity.
+
+    With `github` false nothing reads GitHub, so the origin may be any host (Azure DevOps, for example): a
+    non-GitHub origin then has the empty identity instead of being refused."""
     try:
         code_root = (root / checkout).resolve() if checkout is not None else root.resolve()
     except (OSError, RuntimeError, ValueError) as error:
         return Err(ConfigInvalid("config_invalid", "code_checkout", repr(checkout),
                                  f"{CODE_REPO_FIX}: {error}"))
-    fix = f"{CODE_REPO_FIX}; origin must be a GitHub repository URL"
+    fix = f"{CODE_REPO_FIX}; origin must be a GitHub repository URL" if github else CODE_REPO_FIX
     top = command.run(("git", "rev-parse", "--show-toplevel"), fix, cwd=code_root)
     if isinstance(top, Err):
         return top
@@ -66,9 +69,12 @@ def code_repository(root: Path, checkout: str | None) -> Result[tuple[str, str]]
     origin = origin_result.value.stdout.strip()
     repo = _github_repo(origin)
     if repo is None:
+        if not github:
+            return Ok((str(code_root), ""))
         return Err(ConfigInvalid("config_invalid", "code_checkout.origin", repr(origin),
                                  "set origin in the code checkout to a GitHub repository URL such as "
-                                 "https://github.com/owner/repo.git"))
+                                 "https://github.com/owner/repo.git, or set console.github to off "
+                                 "(--github off) for a repository on another host"))
     return Ok((str(code_root), repo))
 
 
@@ -142,7 +148,8 @@ def load_config(
     """Return TOML settings with explicit command-line overrides.
 
     Missing console.toml uses the documented graphql/60 and notification sender defaults. The phase
-    file must supply the lead and all assignment template paths.
+    file must supply the lead and, unless it names a profile, all assignment template paths. With github
+    off the code checkout's origin may be any host.
     """
     root = Path(repo_root)
     caller = phase_caller(root, phase)
@@ -215,14 +222,14 @@ def load_config(
         return Err(ConfigInvalid("config_invalid", "console.stack.repo", repr(stack_repo),
                                  "use owner/name, or omit it to use the code checkout's repository"))
 
-    phase_settings = phase_file(str(root), phase)
-    if isinstance(phase_settings, Err):
-        return phase_settings
-    code_repo = code_repository(root, phase_settings.value.code_checkout)
+    checkout = code_checkout(str(root), phase)
+    if isinstance(checkout, Err):
+        return checkout
+    code_repo = code_repository(root, checkout.value, github=chosen_github != "off")
     if isinstance(code_repo, Err):
         return code_repo
     state_dir = state_directory(root, f"atm-phase-{phase}")
-    return Ok(Config(phase, phase_settings.value.lead, team.value, chosen_github, chosen_interval, dry_run, no_fetch,
+    return Ok(Config(phase, caller.value.lead, team.value, chosen_github, chosen_interval, dry_run, no_fetch,
                      str(root), str(state_dir), notification_sender=notification_sender,
                      github_poll_interval_s=poll_interval, github_quota_threshold=quota_threshold,
                      code_root=code_repo.value[0], github_repo=code_repo.value[1],

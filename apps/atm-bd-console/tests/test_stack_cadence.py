@@ -18,7 +18,7 @@ from contract_samples import BEAD, CONFIG, PHASE_FILE, REPO_CONFIG
 from atm_bd_console import github_source, runner
 from atm_bd_console.command import Output
 from atm_bd_console.enums import CiState, PrState, SprintState
-from atm_bd_console.result import CommandFailed, ConfigInvalid, Err, Ok
+from atm_bd_console.result import CommandFailed, ConfigInvalid, Err, Ok, Rejected
 from atm_bd_console.state import acquire_lock
 from atm_bd_console.types import Due, GhStatus, Phase, PullRequest, Sprint, State, Step
 
@@ -58,6 +58,18 @@ def test_stack_on_another_base_is_refused_as_misconfigured(monkeypatch) -> None:
 
     assert isinstance(result, Err) and isinstance(result.error, ConfigInvalid)
     assert (result.error.key, result.error.value) == ("console.stack.trunk", repr("main"))
+
+
+@pytest.mark.parametrize("repo", [REPO, ""])
+def test_stack_membership_with_github_off_is_rejected_without_a_call(monkeypatch, repo) -> None:
+    """With github off the repository may be empty (a non-GitHub origin, #512): rejected, never raised."""
+    monkeypatch.setattr(github_source.command, "run", lambda *_args, **_kwargs: pytest.fail("no read with github off"))
+
+    result = github_source.stack_membership("off", None, repo, 7, TRUNK)
+
+    assert isinstance(result, Err) and isinstance(result.error, Rejected)
+    assert result.error.argv == ("gh", "api", f"repos/{repo}/stacks/7")
+    assert result.error.fix == "set console.github to graphql or rest"
 
 
 # --- item 3: quota gate --------------------------------------------------------------------------------------

@@ -400,9 +400,11 @@ def stack_membership(mode: Literal["graphql", "rest", "off"], code_root: str | P
     The stack must be built on the configured trunk; a stack on any other base is the wrong
     stack and is refused. With a budget the read goes through the same quota gate as the PR read.
     """
-    argv = stack_argv(github_repo, number)
     if mode == "off":
+        # No read is made, so the repository is not validated: with github off it may be empty (a non-GitHub origin).
+        argv = ("gh", "api", f"repos/{github_repo}/stacks/{int(number)}")
         return Err(Rejected("rejected", argv, 0, "github reads are off", "set console.github to graphql or rest"))
+    argv = stack_argv(github_repo, number)
     if budget is not None:
         result = budget.run(argv, "check the phase stack membership on GitHub", resource="core", cwd=code_root,
                             timeout_s=REQUEST_TIMEOUT_S)

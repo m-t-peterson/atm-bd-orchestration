@@ -233,9 +233,9 @@ class PolicyMonitor:
         if not isinstance(path, str) or not path:
             return Refusal(ErrorId.PHASE_UNREADABLE, path=str(self.root / ".atm-bd" / f"phase-{self.phase}.toml"),
                            reason="missing profile_path")
-        if Path(path).is_absolute():
-            return Refusal(ErrorId.PHASE_UNREADABLE, path=path, reason="profile_path must be relative to the primary checkout")
-        full_path = self.root / path
+        # The profile installer writes the absolute path of the installed manifest; a relative path is relative to
+        # the primary checkout. Both are read as the framework's phase loader reads them (store/phase.py).
+        full_path = Path(path) if Path(path).is_absolute() else self.root / path
         try:
             with full_path.open("rb") as source:
                 profile_data = tomllib.load(source)
