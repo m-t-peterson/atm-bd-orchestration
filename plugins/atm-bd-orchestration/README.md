@@ -187,7 +187,8 @@ as written), which is the map `resolve-role` reads.
 The files listed under `render:` in `registry.yaml` (examples, a few docs and
 tests) also carry install-time placeholders: `{{ dev_sanity_member }}`,
 `{{ bead_prefix }}`, `{{ worktree_base }}` from the
-configuration, and `{{ repo_slug }}`, `{{ repo_name }}` (git origin)
+configuration, and `{{ repo_slug }}`, `{{ repo_name }}` (git origin:
+`owner/name`, or `organization/project/repository` on Azure DevOps)
 and `{{ workflow_issues_root }}` (`<bead_prefix>-workflow-issues`)
 derived from the repository. Every other file, including every `*.j2` dispatch
 template, is copied byte for byte. `sc-sanity-jev` and `post_mortem_jev.py` call

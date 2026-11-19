@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Callable, Dict, Iterable, List, Literal, Mapping, NotRequired, Optional, Tuple, TYPE_CHECKING, TypeAlias
 
 try:
@@ -474,6 +475,40 @@ def harness_dests(dest: Path, codex_only: bool = False) -> List[Path]:
     return [dest / ".codex"] if codex_only else [dest / name for name in HARNESS_DIRS]
 
 
+AZURE_HOSTS = ("dev.azure.com", "visualstudio.com")
+AZURE_SSH_HOSTS = ("ssh.dev.azure.com", "vs-ssh.visualstudio.com")
+
+
+def _azure_slug(host: str, parts: List[str]) -> Optional[str]:
+    """organization/project/repository from an Azure DevOps origin's host and path parts, else None."""
+    if host in AZURE_SSH_HOSTS:
+        slug = parts[1:] if len(parts) == 4 and parts[0] == "v3" else []
+    elif host == "dev.azure.com":
+        slug = [parts[0], parts[1], parts[3]] if len(parts) == 4 and parts[2] == "_git" else []
+    else:
+        organization = host.removesuffix(".visualstudio.com")
+        slug = ([organization, parts[0], parts[2]]
+                if "." not in organization and len(parts) == 3 and parts[1] == "_git" else [])
+    return "/".join(slug) if slug and all(slug) else None
+
+
+def origin_slug(url: str) -> Optional[str]:
+    """The repository slug of an origin URL: organization/project/repository for Azure DevOps
+    (https://[user@]dev.azure.com/<org>/<project>/_git/<repo>, git@ssh.dev.azure.com:v3/<org>/<project>/<repo>,
+    https://<org>.visualstudio.com/<project>/_git/<repo>), owner/name for GitHub and any other host."""
+    url = url.strip()
+    if "://" in url:
+        parsed = urlsplit(url)
+        host, path = (parsed.hostname or ""), parsed.path
+    else:
+        host, _, path = url.rpartition("@")[2].partition(":")
+    host = host.lower()
+    if any(host == item or host.endswith("." + item) for item in AZURE_HOSTS):
+        return _azure_slug(host, path.strip("/").split("/"))
+    m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$", url)
+    return f"{m.group(1)}/{m.group(2)}" if m and m.group(1) != "_git" else None
+
+
 def _git_origin_slug(repo_root: Path) -> Optional[str]:
     try:
         url = subprocess.run(
@@ -482,8 +517,7 @@ def _git_origin_slug(repo_root: Path) -> Optional[str]:
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return None
-    m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$", url)
-    return f"{m.group(1)}/{m.group(2)}" if m else None
+    return origin_slug(url)
 
 
 def _registry_location(name: str) -> str:
@@ -602,7 +636,8 @@ def derived_values(repo_root: Path, config: Config) -> dict[str, str]:
     """The install-time render values that come from the repository itself."""
     slug = _git_origin_slug(repo_root)
     if not slug:
-        raise InstallError(f"{repo_root}: no git remote 'origin' with an owner/name URL; add one (git remote add origin ...)")
+        raise InstallError(f"{repo_root}: no git remote 'origin' with an owner/name URL (organization/project/repository "
+                           "on Azure DevOps); add one (git remote add origin ...)")
     return {
         "repo_slug": slug,
         "repo_name": slug.rsplit("/", 1)[-1],
