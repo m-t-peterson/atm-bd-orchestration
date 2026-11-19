@@ -193,11 +193,9 @@ def phase_file(repo_root: str, x: str) -> Result[PhaseFile]:
     lead = raw.get("lead")
     if not isinstance(lead, str) or not lead.strip():
         return Err(ConfigInvalid("config_invalid", "lead", repr(lead), f"set lead in {path} to a nonempty ATM identity"))
-    code_checkout = raw.get("code_checkout")
-    if code_checkout is not None and (not isinstance(code_checkout, str) or not code_checkout.strip()
-                                      or Path(code_checkout).is_absolute()):
-        return Err(ConfigInvalid("config_invalid", "code_checkout", repr(code_checkout),
-                                 f"set code_checkout in {path} to a repository-relative path of the code repository"))
+    code_checkout = phase_code_checkout(path, raw)
+    if isinstance(code_checkout, Err):
+        return code_checkout
     templates = _phase_templates(Path(repo_root), raw.get("templates"))
     if isinstance(templates, Err):
         return templates
@@ -216,7 +214,42 @@ def phase_file(repo_root: str, x: str) -> Result[PhaseFile]:
     ids = {name: sprint_bead_id(root_id, x, name) for name, _ in rows.value}
     depends_on = {ids[name]: tuple(ids[item] for item in items) for name, items in rows.value}
     return Ok(PhaseFile(x, root_id, _phase_label(x), tuple(ids.values()), depends_on, lead=lead,
-                        templates=templates.value, code_checkout=code_checkout))
+                        templates=templates.value, code_checkout=code_checkout.value))
+
+
+# A phase naming either key is a profile phase (atm-bd-lite): the rule monitor.route selects it by.
+PROFILE_KEYS = ("profile", "profile_path")
+
+
+def code_checkout(repo_root: str, x: str) -> Result[str | None]:
+    """The phase's optional code_checkout, after validating the phase file its kind requires.
+
+    A phase without a profile must name its plan and assignment templates (phase_file). A profile phase takes
+    them from its profile, and the profile installer removes the phase's [templates], so only its
+    code_checkout is read."""
+    path = Path(repo_root) / PHASE_DIR / f"phase-{x}.toml"
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as error:
+        return Err(IoFailed("io_failed", str(path), str(error), f"make {path} readable"))
+    except tomllib.TOMLDecodeError as error:
+        return Err(ParseFailed("parse_failed", str(path), str(error), f"repair the TOML in {path}"))
+    if any(key in raw for key in PROFILE_KEYS):
+        return phase_code_checkout(path, raw)
+    settings = phase_file(repo_root, x)
+    if isinstance(settings, Err):
+        return settings
+    return Ok(settings.value.code_checkout)
+
+
+def phase_code_checkout(path: Path, raw: Mapping[str, Any]) -> Result[str | None]:
+    """The phase file's optional code_checkout: a repository-relative path of the code repository."""
+    code_checkout = raw.get("code_checkout")
+    if code_checkout is not None and (not isinstance(code_checkout, str) or not code_checkout.strip()
+                                      or Path(code_checkout).is_absolute()):
+        return Err(ConfigInvalid("config_invalid", "code_checkout", repr(code_checkout),
+                                 f"set code_checkout in {path} to a repository-relative path of the code repository"))
+    return Ok(code_checkout)
 
 
 def _yaml_scalars(text: str) -> dict[str, Any]:
