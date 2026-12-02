@@ -311,8 +311,8 @@ class Hook:
         """Journal one bead write and drain it now; the cache stores bd's read-back row."""
         if self.role in ("dev", "fix"):
             events = self.events(self.task)
-            assignment, current, _ = assignment_details(events, self.task)
-            if current != self.assignment_id or is_terminal(events) or (assignment.get("assignee") and assignment["assignee"] != self.identity):
+            _, current, _ = assignment_details(events, self.task)
+            if current != self.assignment_id or is_terminal(events):
                 raise CloseError("CLOSE.STALE_ASSIGNMENT", f"{self.task}: assignment {self.assignment_id} is stale; current assignment is {current}, newest event is {events[-1].get('event')}",
                                  f"Run `atm task events {self.task} --json` and close under the current assignment.")
         cache = self.cache()
@@ -365,11 +365,6 @@ class Hook:
         events = self.task_history[self.task]
         latest = events[-1] if events else {}
         if self.role in ("dev", "fix"):
-            assignment, _, _ = assignment_details(events, self.task)
-            assignee = assignment.get("assignee")
-            if assignee and assignee != self.identity:
-                raise CloseError("CLOSE.STALE_ASSIGNMENT", f"{self.task}: assignment {self.assignment_id} belongs to {assignee}, not {self.identity}",
-                                 f"Run `atm task events {self.task} --json` and close as the current assignee.")
             previous_generation = metadata.get("close_assignment_id")
             previous_close = ((not previous_generation or str(previous_generation) != str(self.assignment_id))
                               and any(event.get("event") == COMPLETED for event in events[:-1]))

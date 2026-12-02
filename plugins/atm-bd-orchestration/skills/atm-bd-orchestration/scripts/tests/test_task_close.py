@@ -1164,10 +1164,10 @@ def test_terminal_dev_assignment_is_stale_without_exact_recorded_close(world, en
     assert not world.writes
 
 
-def test_dev_assignment_for_another_agent_is_stale(world):
+def test_dev_assignment_for_another_agent_still_closes(world):
     world.tasks[world.values["dev_task_id"]][0]["assignee"] = "other"
-    assert world.run("dev")["err"]["code"] == "CLOSE.STALE_ASSIGNMENT"
-    assert not world.writes
+    assert "ok" in world.run("dev")
+    assert world.beads[world.values["checked_bead"]]["status"] == "closed"
 
 
 def test_dev_close_refuses_silent_noop(world, monkeypatch):

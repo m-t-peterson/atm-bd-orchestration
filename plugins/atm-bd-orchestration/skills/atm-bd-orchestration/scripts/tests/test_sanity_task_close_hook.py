@@ -393,6 +393,12 @@ def test_rollout_other_agents_never_touch_dolt(world):
     assert world.commands == []
 
 
+def test_close_succeeds_when_assignees_mismatch(world):
+    world.request["caller"]["identity"] = "other-sanity"
+    world.beads[world.dev]["assignee"] = "another-dev"
+    assert world.invoke()["result"] == "handled"
+
+
 def test_pass_on_reopened_dev_is_validation_failure(world):
     world.beads[world.dev]["status"] = "open"
     assert world.invoke()["result"] == "refused"
