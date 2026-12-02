@@ -1,6 +1,6 @@
 ---
 name: plan-hardening
-version: 0.20.3
+version: 0.21.0
 description: >
   Harden a phase plan in beads before implementation: scope review, critical
   review and ceremony review, each followed by a planner fix pass, then the

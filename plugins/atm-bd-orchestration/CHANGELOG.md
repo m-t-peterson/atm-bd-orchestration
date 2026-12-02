@@ -2,10 +2,17 @@
 
 ## [Unreleased]
 
-## [0.20.3] - 2026-12-01
+## [0.21.0] - 2026-12-02
+
+### Changed
+- Dev and sanity closes no longer refuse on ownership (assignee differs from the caller, or bead and task assignees differ); invalid beads are refused only at assign time.
+- The cron executor never passes `--as`: commands run as the atm-bd tool identity (`ATM_IDENTITY=atm-bd`, `ATM_TEAM=tool`), or as the member named by policy `[params] sender`.
 
 ### Fixed
 - `bead-groups` uses `typing_extensions.TypedDict` so Pydantic can validate bead rows on Python 3.11.
+- A cron tick whose actions failed (e.g. ATM rejected an assign) now replies `refused` instead of an ok outcome.
+- `close-vars.py` resolves a relative bead worktree against the primary checkout, not `--repo`, and refuses with `CLOSE_VARS.WORKTREE_MISSING` when it does not exist (#1026).
+- The atm-bd-lite install docs require `integration_branch` in the phase file; without it QA is never assigned.
 
 ## [0.20.2] - 2026-11-21
 

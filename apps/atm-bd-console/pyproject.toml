@@ -1,6 +1,6 @@
 [project]
 name = "atm-bd"
-version = "0.20.2"
+version = "0.21.0"
 description = "ATM and Beads orchestration console, cron runner, and bundled skills"
 readme = "README.md"
 license = "MIT"
