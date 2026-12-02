@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from atm_bd_core import cron_entry
+from atm_bd_core import OutcomeKind, cron_entry
 from atm_bd_core.install import __main__ as installer
 from atm_bd_core.install import sync
 from atm_bd_core.profile import LoadedProfile, load_profile
@@ -168,12 +168,17 @@ def test_missing_repo_flag_refuses(monkeypatch, capsys):
 
 def test_cron_tick_passes_profile_phase_and_primary(monkeypatch, tmp_path):
     seen = []
-    monkeypatch.setattr(cron_entry, "tick", lambda *args: seen.append(args) or object())
+    monkeypatch.setattr(cron_entry, "tick", lambda *args: seen.append(args) or SimpleNamespace(outcomes=[]))
     envelope = {"hook": "cron.tick", "phase": "bo", "request": {"created_by": "lead", "args": ["/profile", str(tmp_path)]}}
     assert cron_entry.handle(envelope) == {"result": "pass-through"}
     assert seen == [(Path("/profile"), "bo", tmp_path)]
     monkeypatch.setattr(cron_entry, "tick", lambda *args: Refusal(ErrorId.PROFILE_MISMATCH, error="bad"))
     assert cron_entry.handle(envelope)["result"] == "refused"
+    failed = SimpleNamespace(kind=OutcomeKind.FAILED, failure=Refusal(ErrorId.REQUEST_INVALID, reason="as rejected"))
+    sent = SimpleNamespace(kind=OutcomeKind.SENT, failure=None)
+    monkeypatch.setattr(cron_entry, "tick", lambda *args: SimpleNamespace(outcomes=[sent, failed]))
+    reply = cron_entry.handle(envelope)
+    assert reply["result"] == "refused" and "as rejected" in reply["message"]
 
 
 def test_cron_stop_only_when_root_bead_is_closed(monkeypatch, tmp_path):
