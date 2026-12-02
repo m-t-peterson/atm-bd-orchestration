@@ -102,7 +102,7 @@ def tick(profile_path: Path, phase: str, primary: Path, *, ports: Ports | None =
             command = selected_provider.get("create")
             provider_create = command if isinstance(command, str) and command else None
     executor = Executor(resolved.runner, state_dir, loaded.root, phase_file.lead, policy.notify_template,
-                        provider_create)
+                        provider_create, policy.params.text("sender"))
     outcomes = executor.run(decision, decided, reported, ledger, dry_run, facts_complete=not facts.errors)
     delivered = {action_key(o.action) for o in outcomes if o.kind.name == "SENT"}
     for item in escalations:

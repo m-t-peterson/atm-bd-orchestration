@@ -13,7 +13,7 @@ from atm_bd_core.tick import tick
 from atm_bd_types import Assign, CollectError, ErrorId, FactKind, Notify, PhaseFacts, Refusal, Report, TaskFact, TaskState
 from atm_bd_core import Decision, OutcomeKind, Ports, TickResult
 
-from .helpers import STARTUP_PARAMS, LEAD, QA, Collector, Runner, dev_bead, make_primary, make_profile, ports, qa_bead
+from .helpers import POLICY, STARTUP_PARAMS, LEAD, QA, Collector, Runner, dev_bead, make_primary, make_profile, ports, qa_bead
 
 NOW = 1_700_000_000
 
@@ -29,7 +29,8 @@ def state(tmp: Path) -> dict:
     return json.loads((tmp / "primary/.atm-bd/state/phase-bo/executed.json").read_text(encoding="utf-8"))
 
 
-def test_released_qa_bead_is_assigned_once_and_deduped_next_tick(tmp_path):
+def test_released_qa_bead_is_assigned_once_and_deduped_next_tick(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATM_TEAM", "test-team")
     make_profile(tmp_path)
     make_primary(tmp_path)
     runner, collector = Runner(), Collector([qa_bead()])
@@ -39,7 +40,8 @@ def test_released_qa_bead_is_assigned_once_and_deduped_next_tick(tmp_path):
     argv, stdin = runner.calls[0]
     assert stdin is not None
     template = str((tmp_path / "skill/templates/qa.xml.j2").resolve())
-    assert argv == ["env", f"ATM_IDENTITY={LEAD}", "atm", "task", "assign", QA, "--as", LEAD, "--task-id",
+    assert argv == ["env", "ATM_IDENTITY=atm-bd", "ATM_TEAM=tool", "atm", "task", "assign", f"{QA}@test-team",
+                    "--task-id",
                     "tst-1.qa", "--template", template, "--vars", "-"]
     assert json.loads(stdin) == {"task_id": "tst-1.qa", "phase": "bo", "profile": "lite", "repo": "owner/repo",
                                  "pr_number": 42, "branch": "branch-tst-1.qa", "commit": "a" * 40}
@@ -265,8 +267,8 @@ def test_missing_params_report_goes_to_the_lead_once_then_stays_a_row(tmp_path, 
     runner, collector = Runner(), Collector([qa_bead()])
     first = run(tmp_path, runner, collector)
     assert [o.kind for o in first.outcomes] == [OutcomeKind.SENT]
-    assert runner.calls[0][0] == ["env", f"ATM_IDENTITY={LEAD}", "atm", "send", f"{LEAD}@test-team", "--as",
-                                  "atm-bd", "--team", "tool", "--stdin"]
+    assert runner.calls[0][0] == ["env", "ATM_IDENTITY=atm-bd", "ATM_TEAM=tool", "atm", "send",
+                                  f"{LEAD}@test-team", "--stdin"]
     assert "qa_template" in (runner.calls[0][1] or "")
     keys = tmp_path / "primary/.atm-bd/state/phase-bo/reported-keys.json"
     assert json.loads(keys.read_text(encoding="utf-8")) == ["cron:params:tst-1.qa"]
@@ -375,3 +377,13 @@ def test_report_deduplication_uses_same_ledger_when_filename_changes(tmp_path, m
     second = run(tmp_path, runner, collector)
     assert len(runner.calls) == 1
     assert second.decision.actions == [] and [row.key for row in second.decision.rows] == ["cron:params:tst-1.qa"]
+
+
+def test_policy_sender_runs_commands_as_that_member_without_as(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATM_TEAM", "test-team")
+    make_profile(tmp_path, policy=POLICY + 'sender = "fenix"\n')
+    make_primary(tmp_path)
+    runner = Runner()
+    run(tmp_path, runner, Collector([qa_bead()]))
+    argv = runner.calls[0][0]
+    assert argv[:2] == ["env", "ATM_IDENTITY=fenix"] and "--as" not in argv and "ATM_TEAM=tool" not in argv
