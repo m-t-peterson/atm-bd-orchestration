@@ -13,6 +13,10 @@ implementations and their behavior tests are kept under this skill.
 Install the profile for a phase using a checkout of this repository. Replace `<checkout>` with that checkout,
 `<primary>` with the phase repository, `<phase>` with the phase name, and `<owner/repo>` with its provider repository:
 
+Before installation, set `integration_branch` in `<primary>/.atm-bd/phase-<phase>.toml` to the phase root's
+integration branch. The installer does not create or edit the phase file; without that key the cron collector cannot
+read the stack, so QA is never assigned.
+
 ```sh
 uv run --project <checkout>/plugins/atm-bd-orchestration/core python -m atm_bd_core.install \
   <checkout>/plugins/atm-bd-orchestration/skills/atm-bd-lite/profile.toml <primary> <phase> \
