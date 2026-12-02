@@ -127,6 +127,27 @@ def test_rebased_fixture_layer_updates_qa_vars_and_sanity_close_context(tmp_path
     assert close_context["commit"] == rebased_head
 
 
+def test_relative_worktree_resolves_against_primary_checkout_not_linked_repo(tmp_path: Path, monkeypatch, capsys) -> None:
+    primary, linked = tmp_path / "primary", tmp_path / "wts" / "integrate"
+    primary.mkdir()
+    git_env, _ = isolated_git_env(primary)
+    for key in tuple(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key, raising=False)
+    for key, value in git_env.items():
+        monkeypatch.setenv(key, value)
+    for args in (["init", "-b", "main"], ["-c", "user.name=t", "-c", "user.email=t@e.invalid", "commit", "--allow-empty",
+                 "-m", "base"], ["worktree", "add", "-b", "integrate", str(linked)]):
+        run_fixture_git(["git", *args], cwd=primary, env=git_env)
+    monkeypatch.setattr(close_vars_cli, "read", lambda repo, bead, fallback, **_: FIX)
+    out = tmp_path / "vars.json"
+    assert close_vars_cli.main([FIX["id"], "--out", str(out), "--repo", str(linked)]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "CLOSE_VARS.WORKTREE_MISSING"
+    (primary / "wt/fix/d-1-f1").mkdir(parents=True)
+    assert close_vars_cli.main([FIX["id"], "--out", str(out), "--repo", str(linked)]) == 0
+    assert json.loads(out.read_text())["worktree_path"] == str((primary / "wt/fix/d-1-f1").resolve())
+
+
 class CloseVarsTests(unittest.TestCase):
     def test_not_poured_cli_names_complete_dispatch_repair(self):
         import contextlib

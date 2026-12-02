@@ -128,13 +128,13 @@ def sanity_round_from_events(task: str, events: list[dict]) -> int:
     return round_number
 
 
-def build(repo: Path, bead: str, *, events_for_task=task_events) -> dict:
-    return cached_then_fresh(lambda fresh, fallback: _build(repo, bead, events_for_task, fresh, fallback))
+def build(repo: Path, bead: str, *, events_for_task=task_events, primary: Path | None = None) -> dict:
+    return cached_then_fresh(lambda fresh, fallback: _build(repo, bead, events_for_task, fresh, fallback, primary))
 
 
-def _build(repo, bead, events_for_task, fresh, fallback):
+def _build(repo, bead, events_for_task, fresh, fallback, primary=None):
     row = read(repo, bead, fallback, fresh=fresh)
-    role, values, remaining = close_fields.close_vars(row, repo)
+    role, values, remaining = close_fields.close_vars(row, repo, primary)
     metadata = row.get("metadata") or {}
     derived = {}
     if role == "qa":
@@ -182,12 +182,12 @@ def read_current_pr(repo: Path, number: str) -> dict:
             "head": row.get("headRefName"), "head_sha": row.get("headRefOid")}
 
 
-def build_qa_assignment(repo: Path, bead: str, *, pr_reader=None) -> dict:
+def build_qa_assignment(repo: Path, bead: str, *, pr_reader=None, primary: Path | None = None) -> dict:
     reader = pr_reader or read_current_pr
-    return cached_then_fresh(lambda fresh, fallback: _build_qa_assignment(repo, bead, fresh, fallback, reader))
+    return cached_then_fresh(lambda fresh, fallback: _build_qa_assignment(repo, bead, fresh, fallback, reader, primary))
 
 
-def _build_qa_assignment(repo, bead, fresh, fallback, pr_reader):
+def _build_qa_assignment(repo, bead, fresh, fallback, pr_reader, primary=None):
     row = read(repo, bead, fallback, fresh=fresh)
     checked = (row.get("metadata") or {}).get("checked_bead")
     if not checked:
@@ -197,7 +197,7 @@ def _build_qa_assignment(repo, bead, fresh, fallback, pr_reader):
     checked_meta = checked_row.get("metadata") or {}
     recorded_number = checked_meta.get("pr_number")
     current_pr = pr_reader(repo, str(recorded_number)) if recorded_number not in (None, "") else None
-    values = close_fields.qa_assignment_vars(row, checked_row, repo, current_pr)
+    values = close_fields.qa_assignment_vars(row, checked_row, repo, current_pr, primary)
     return {"bead": bead, "role": "qa-assignment", "vars": values, "remaining": [], "read_fallback": fallback}
 
 
@@ -242,8 +242,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--qa-assignment", action="store_true", help="write the templates.qa vars of a QA bead")
     args = parser.parse_args(argv)
     repo = Path(args.repo).resolve()
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo,
+                            capture_output=True, text=True, check=False)
+    primary = Path(common.stdout.strip()).parent if common.returncode == 0 else repo
     try:
-        result = build_qa_assignment(repo, args.bead) if args.qa_assignment else build(repo, args.bead)
+        result = (build_qa_assignment(repo, args.bead, primary=primary) if args.qa_assignment
+                  else build(repo, args.bead, primary=primary))
         steps = (assign_command(repo, result["vars"], args.out) if args.qa_assignment
                  else commands(result["role"], args.bead, args.out))
     except close_fields.CloseFieldsError as error:
