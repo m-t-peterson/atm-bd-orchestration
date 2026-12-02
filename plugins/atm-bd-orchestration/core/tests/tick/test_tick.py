@@ -13,7 +13,7 @@ from atm_bd_core.tick import tick
 from atm_bd_types import Assign, CollectError, ErrorId, FactKind, Notify, PhaseFacts, Refusal, Report, TaskFact, TaskState
 from atm_bd_core import Decision, OutcomeKind, Ports, TickResult
 
-from .helpers import POLICY, STARTUP_PARAMS, LEAD, QA, Collector, Runner, dev_bead, make_primary, make_profile, ports, qa_bead
+from .helpers import STARTUP_PARAMS, LEAD, QA, Collector, Runner, dev_bead, make_primary, make_profile, ports, qa_bead
 
 NOW = 1_700_000_000
 
@@ -29,8 +29,7 @@ def state(tmp: Path) -> dict:
     return json.loads((tmp / "primary/.atm-bd/state/phase-bo/executed.json").read_text(encoding="utf-8"))
 
 
-def test_released_qa_bead_is_assigned_once_and_deduped_next_tick(tmp_path, monkeypatch):
-    monkeypatch.setenv("ATM_TEAM", "test-team")
+def test_released_qa_bead_is_assigned_once_and_deduped_next_tick(tmp_path):
     make_profile(tmp_path)
     make_primary(tmp_path)
     runner, collector = Runner(), Collector([qa_bead()])
@@ -40,7 +39,7 @@ def test_released_qa_bead_is_assigned_once_and_deduped_next_tick(tmp_path, monke
     argv, stdin = runner.calls[0]
     assert stdin is not None
     template = str((tmp_path / "skill/templates/qa.xml.j2").resolve())
-    assert argv == ["env", "ATM_IDENTITY=atm-bd", "ATM_TEAM=tool", "atm", "task", "assign", f"{QA}@test-team",
+    assert argv == ["env", f"ATM_IDENTITY={LEAD}", "atm", "task", "assign", f"{QA}@test-team", "--as", LEAD,
                     "--task-id",
                     "tst-1.qa", "--template", template, "--vars", "-"]
     assert json.loads(stdin) == {"task_id": "tst-1.qa", "phase": "bo", "profile": "lite", "repo": "owner/repo",
@@ -54,8 +53,7 @@ def test_released_qa_bead_is_assigned_once_and_deduped_next_tick(tmp_path, monke
 
 
 @pytest.mark.parametrize("provider_name", ["gh", "az"])
-def test_dev_assignment_renders_provider_command_from_real_table(tmp_path, monkeypatch, provider_name):
-    monkeypatch.setenv("ATM_TEAM", "test-team")
+def test_dev_assignment_renders_provider_command_from_real_table(tmp_path, provider_name):
     make_profile(tmp_path)
     make_primary(tmp_path, provider=provider_name)
     runner, collector = Runner(), Collector([dev_bead()])
@@ -147,8 +145,7 @@ def test_degraded_ready_facts_preserve_sent_keys_and_failure_counts(tmp_path):
     assert [argv[argv.index("--task-id") + 1] for argv, _ in runner.calls] == ["tst-1.qa", "tst-2.qa", "tst-2.qa"]
 
 
-def test_tick_drains_before_collection_and_reports_escalated_race(tmp_path, monkeypatch):
-    monkeypatch.setenv("ATM_TEAM", "test-team")
+def test_tick_drains_before_collection_and_reports_escalated_race(tmp_path):
     make_profile(tmp_path)
     make_primary(tmp_path)
     events = []
@@ -260,8 +257,7 @@ def test_qualified_recipient_does_not_require_team(tmp_path, monkeypatch):
     assert "recipient@example" in runner.calls[0][0]
 
 
-def test_missing_params_report_goes_to_the_lead_once_then_stays_a_row(tmp_path, monkeypatch):
-    monkeypatch.setenv("ATM_TEAM", "test-team")
+def test_missing_params_report_goes_to_the_lead_once_then_stays_a_row(tmp_path):
     make_profile(tmp_path, policy='[params]\nqa_agent = "qa-agent"\n' + STARTUP_PARAMS)
     make_primary(tmp_path)
     runner, collector = Runner(), Collector([qa_bead()])
@@ -364,7 +360,6 @@ def test_decide_failure_refuses_before_executing_or_writing_state(tmp_path, body
 def test_report_deduplication_uses_same_ledger_when_filename_changes(tmp_path, monkeypatch):
     from atm_bd_core import reported
 
-    monkeypatch.setenv("ATM_TEAM", "test-team")
 
     monkeypatch.setattr(reported, "REPORTED_KEYS", "renamed-reports.json")
     make_profile(tmp_path, policy='[params]\nqa_agent = "qa-agent"\n' + STARTUP_PARAMS)
@@ -379,11 +374,12 @@ def test_report_deduplication_uses_same_ledger_when_filename_changes(tmp_path, m
     assert second.decision.actions == [] and [row.key for row in second.decision.rows] == ["cron:params:tst-1.qa"]
 
 
-def test_policy_sender_runs_commands_as_that_member_without_as(tmp_path, monkeypatch):
-    monkeypatch.setenv("ATM_TEAM", "test-team")
-    make_profile(tmp_path, policy=POLICY + 'sender = "fenix"\n')
+
+def test_sends_run_as_the_configured_tool_identity_without_as(tmp_path):
+    make_profile(tmp_path, policy='[params]\nqa_agent = "qa-agent"\n' + STARTUP_PARAMS)
     make_primary(tmp_path)
     runner = Runner()
-    run(tmp_path, runner, Collector([qa_bead()]))
-    argv = runner.calls[0][0]
-    assert argv[:2] == ["env", "ATM_IDENTITY=fenix"] and "--as" not in argv and "ATM_TEAM=tool" not in argv
+    tick(tmp_path / "skill" / "profile.toml", "bo", tmp_path / "primary", ports=ports(runner), now=NOW,
+         collector=Collector([qa_bead()]), tool_identity="robot@tooling")
+    assert runner.calls[0][0] == ["env", "ATM_IDENTITY=robot", "ATM_TEAM=tooling", "atm", "send",
+                                  f"{LEAD}@test-team", "--stdin"]

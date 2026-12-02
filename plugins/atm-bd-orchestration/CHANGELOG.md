@@ -6,7 +6,8 @@
 
 ### Changed
 - Dev and sanity closes no longer refuse on ownership (assignee differs from the caller, or bead and task assignees differ); invalid beads are refused only at assign time.
-- The cron executor never passes `--as`: commands run as the atm-bd tool identity (`ATM_IDENTITY=atm-bd`, `ATM_TEAM=tool`), or as the member named by policy `[params] sender`.
+- Cron sends run as the repository `tool_identity` (default `atm-bd@tool`) through `ATM_IDENTITY`/`ATM_TEAM`, never `--as`; `atm task assign` runs as the phase lead (`--as <lead>`).
+- The sc-compose requirement is a floor only, `>= 1.9.0` (no upper bound); CI installs the latest sc-compose release.
 
 ### Fixed
 - `bead-groups` uses `typing_extensions.TypedDict` so Pydantic can validate bead rows on Python 3.11.

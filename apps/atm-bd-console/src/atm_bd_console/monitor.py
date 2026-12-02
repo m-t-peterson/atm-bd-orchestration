@@ -250,11 +250,19 @@ class PolicyMonitor:
 
     def _tick(self, *, dry_run):
         from atm_bd_core.tick import tick
+        from atm_bd_types import ErrorId, Refusal
+
+        from . import config as config_source
+        from .result import Err
 
         profile_path = self._profile_path()
-        if isinstance(profile_path, Path):
-            return tick(profile_path, self.phase, self.root, dry_run=dry_run)
-        return profile_path
+        if not isinstance(profile_path, Path):
+            return profile_path
+        config = config_source.load_config(self.root, self.phase, github="off")
+        if isinstance(config, Err):
+            return Refusal(ErrorId.PHASE_UNREADABLE, path=str(self.root), reason=str(config.error))
+        return tick(profile_path, self.phase, self.root, dry_run=dry_run,
+                    tool_identity=config.value.notification_sender)
 
     @property
     def root_id(self):

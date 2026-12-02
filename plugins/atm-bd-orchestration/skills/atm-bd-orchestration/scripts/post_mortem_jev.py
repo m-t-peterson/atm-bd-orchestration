@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.8.0,<2"]
+# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.9.0"]
 # ///
 # pyright: strict
 """Prepare exact-source JEV packets and append phase-scoped screening records.

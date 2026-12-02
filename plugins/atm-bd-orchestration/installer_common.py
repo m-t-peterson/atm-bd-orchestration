@@ -92,7 +92,7 @@ SCRIPT_HEADER = (
     "#!/usr/bin/env -S uv run --script\n"
     "# /// script\n"
     '# requires-python = ">=3.11"\n'
-    '# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.8.0,<2"]\n'
+    '# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.9.0"]\n'
     "# ///\n"
 )
 """The first lines of every executable script. `uv run --script` gives each run Python 3.11 with the
@@ -322,33 +322,32 @@ def package_version(pkg_dir: Path = PKG_DIR) -> str:
     return str(load_manifest(pkg_dir)["version"])
 
 
-SC_COMPOSE_RANGE_RE = re.compile(r"sc-compose >= ([0-9]+\.[0-9]+\.[0-9]+), < ([0-9]+)")
+SC_COMPOSE_RANGE_RE = re.compile(r"sc-compose >= ([0-9]+\.[0-9]+\.[0-9]+)")
 TOOL_REQUIREMENT_RE = re.compile(r"([a-z][a-z0-9-]*)(?: >= ([0-9]+(?:\.[0-9]+){0,2})(?:, < [0-9]+(?:\.[0-9]+){0,2})?)?")
 
 
-def sc_compose_range(pkg_dir: Path = PKG_DIR) -> Tuple[str, int]:
-    """(floor, major ceiling) for the sc-compose CLI and Python wheel: the manifest's `sc-compose >= X.Y.Z, < N`."""
+def sc_compose_range(pkg_dir: Path = PKG_DIR) -> str:
+    """The sc-compose floor for the CLI and Python wheel: the manifest's `sc-compose >= X.Y.Z` (a floor, never a pin)."""
     requires = load_manifest(pkg_dir).get("requires", [])
     for entry in requires:
         m = SC_COMPOSE_RANGE_RE.fullmatch(str(entry))
         if m:
-            return m.group(1), int(m.group(2))
-    raise InstallError(f"{pkg_dir / MANIFEST_FILE}: requires has no `sc-compose >= X.Y.Z, < N` range")
+            return m.group(1)
+    raise InstallError(f"{pkg_dir / MANIFEST_FILE}: requires has no `sc-compose >= X.Y.Z` floor")
 
 
 def sc_compose_supported(version: str, pkg_dir: Path = PKG_DIR) -> bool:
-    """True when `version` (X.Y.Z) is in the manifest's sc-compose range."""
-    floor, ceiling = sc_compose_range(pkg_dir)
+    """True when `version` (X.Y.Z) is at or above the manifest's sc-compose floor."""
+    floor = sc_compose_range(pkg_dir)
     m = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)", version)
     if not m:
         return False
     parts = tuple(int(p) for p in m.groups())
-    return tuple(int(p) for p in floor.split(".")) <= parts and parts[0] < ceiling
+    return tuple(int(p) for p in floor.split(".")) <= parts
 
 
 def sc_compose_upgrade(pkg_dir: Path = PKG_DIR) -> str:
-    floor, ceiling = sc_compose_range(pkg_dir)
-    return (f"brew upgrade randlee/tap/sc-compose (or cargo install sc-compose --version '>={floor}, <{ceiling}' --locked) "
+    return (f"brew upgrade randlee/tap/sc-compose (or cargo install sc-compose --version '>={sc_compose_range(pkg_dir)}' --locked) "
             "so the CLI is the version the script runtime resolves; `uv cache clean sc-compose` refreshes a stale wheel")
 
 
@@ -687,8 +686,7 @@ def check_tools() -> None:
     _check_python_version(tuple(sys.version_info[:3]), "installer interpreter")
     for name, floor in declared_tool_requirements():
         _check_required_tool(name, floor, TOOL_INSTALLS[name])
-    floor, ceiling = sc_compose_range()
-    needs = f"the package needs >= {floor}, < {ceiling}"
+    needs = f"the package needs >= {sc_compose_range()}"
     if shutil.which("sc-compose") is None:
         raise InstallError(f"sc-compose is not on PATH; install {sc_compose_upgrade()} and rerun")
     cli = subprocess.run(["sc-compose", "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

@@ -36,6 +36,6 @@ jobs:
           python-version: '3.11'
       - uses: astral-sh/setup-uv@v5
       - name: Test gate fixtures
-        run: uv run --no-project --with pytest --with 'pydantic>=2' --with pyyaml --with 'sc-compose>=1.8.0,<2' python -m pytest -q tests/lite-gate-fixtures/test_gate.py
+        run: uv run --no-project --with pytest --with 'pydantic>=2' --with pyyaml --with 'sc-compose>=1.9.0' python -m pytest -q tests/lite-gate-fixtures/test_gate.py
       - name: Check each declared hook against its spec
-        run: uv run --no-project --with 'pydantic>=2' --with pyyaml --with 'sc-compose>=1.8.0,<2' python plugins/atm-bd-orchestration/core/gate/run-plugin-gates.py
+        run: uv run --no-project --with 'pydantic>=2' --with pyyaml --with 'sc-compose>=1.9.0' python plugins/atm-bd-orchestration/core/gate/run-plugin-gates.py

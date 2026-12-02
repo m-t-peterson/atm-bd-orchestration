@@ -6,6 +6,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -129,16 +130,9 @@ def test_rebased_fixture_layer_updates_qa_vars_and_sanity_close_context(tmp_path
 
 def test_relative_worktree_resolves_against_primary_checkout_not_linked_repo(tmp_path: Path, monkeypatch, capsys) -> None:
     primary, linked = tmp_path / "primary", tmp_path / "wts" / "integrate"
-    primary.mkdir()
-    git_env, _ = isolated_git_env(primary)
-    for key in tuple(os.environ):
-        if key.startswith("GIT_"):
-            monkeypatch.delenv(key, raising=False)
-    for key, value in git_env.items():
-        monkeypatch.setenv(key, value)
-    for args in (["init", "-b", "main"], ["-c", "user.name=t", "-c", "user.email=t@e.invalid", "commit", "--allow-empty",
-                 "-m", "base"], ["worktree", "add", "-b", "integrate", str(linked)]):
-        run_fixture_git(["git", *args], cwd=primary, env=git_env)
+    linked.mkdir(parents=True)
+    common_dir = subprocess.CompletedProcess([], 0, f"{primary / '.git'}\n", "")
+    monkeypatch.setattr(close_vars_cli.subprocess, "run", lambda argv, **_: common_dir)
     monkeypatch.setattr(close_vars_cli, "read", lambda repo, bead, fallback, **_: FIX)
     out = tmp_path / "vars.json"
     assert close_vars_cli.main([FIX["id"], "--out", str(out), "--repo", str(linked)]) == 2

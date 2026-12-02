@@ -3,6 +3,10 @@ import sys
 import tomllib
 from pathlib import Path
 
+from collections.abc import Iterator
+
+import pytest
+
 PKG = Path(__file__).resolve().parent
 for path in (PKG, PKG / "tests", PKG / "skills/atm-bd-orchestration/scripts",
              PKG / "skills/atm-bd-orchestration/scripts/tests"):
@@ -17,3 +21,12 @@ def _profile_suites(package: Path) -> list[str]:
 
 
 collect_ignore = ["skills", "agents", *_profile_suites(PKG)]
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _fixed_atm_identity() -> Iterator[None]:
+    """Tests run as a fixed ATM identity, never the host's; a test needing other values overrides them."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("ATM_TEAM", "test-team")
+        patch.setenv("ATM_IDENTITY", "test-dev")
+        yield

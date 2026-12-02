@@ -7,7 +7,7 @@ license = "MIT"
 authors = [{ name = "Rand Lee" }]
 # Python 3.11 is the floor (sc-compose 1.8.0 ships cp39-abi3 wheels, https://github.com/randlee/sc-compose/issues/819)
 requires-python = ">=3.11"
-dependencies = ["rich>=15.0.0,<16", "textual>=8.2.8,<9", "sc-observability>=1.5.0,<2", "pyyaml", "pydantic", "sc-compose>=1.8.0,<2", "sc-sha>=1.7.0,<2"]
+dependencies = ["rich>=15.0.0,<16", "textual>=8.2.8,<9", "sc-observability>=1.5.0,<2", "pyyaml", "pydantic", "sc-compose>=1.9.0", "sc-sha>=1.7.0,<2"]
 
 [project.optional-dependencies]
 # The framework the profile (lite) monitor tick runs on. Not on PyPI until the lite profile release; a profile phase

@@ -22,14 +22,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      SC_COMPOSE_VERSION: "1.9.0"
-      SC_COMPOSE_SHA256: 0f98747d9c1cba60a60f6e37d3eca2ccd2aa2f733348883b57705fe6a8d1b108
       UV_TOOL_DIR: ${{ github.workspace }}/../console-tools
       UV_TOOL_BIN_DIR: ${{ github.workspace }}/../console-bin
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.14"]   # the 3.11 floor and the 3.14 teams run (sc-compose 1.8.0 ships cp39-abi3 wheels)
+        python-version: ["3.11", "3.14"]   # the 3.11 floor and the 3.14 teams run (sc-compose ships cp39-abi3 wheels)
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,21 +37,22 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - uses: astral-sh/setup-uv@v5
-      - name: Install sc-compose ${{ env.SC_COMPOSE_VERSION }}
+      - name: Install the latest sc-compose release (>= 1.9.0)
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          asset="sc-compose_${SC_COMPOSE_VERSION}_x86_64-unknown-linux-gnu.tar.gz"
-          curl -fsSL -o "$RUNNER_TEMP/$asset" \
-            "https://github.com/randlee/sc-compose/releases/download/v${SC_COMPOSE_VERSION}/$asset"
-          echo "${SC_COMPOSE_SHA256}  $RUNNER_TEMP/$asset" | shasum -a 256 -c -
-          mkdir -p "$RUNNER_TEMP/sc-compose"
-          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/sc-compose"
+          gh release download --repo randlee/sc-compose --pattern "sc-compose_*_x86_64-unknown-linux-gnu.tar.gz" --dir "$RUNNER_TEMP/sc-compose"
+          tar -xzf "$RUNNER_TEMP"/sc-compose/*.tar.gz -C "$RUNNER_TEMP/sc-compose"
           bin="$(find "$RUNNER_TEMP/sc-compose" -type f -name sc-compose | head -n 1)"
           test -n "$bin"
           mkdir -p "$HOME/.local/bin"
           install -m 0755 "$bin" "$HOME/.local/bin/sc-compose"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          version="$("$bin" --version | awk '{print $NF}')"
+          test "$(printf '1.9.0\n%s\n' "$version" | sort -V | head -n 1)" = 1.9.0
+          echo "SC_COMPOSE_VERSION=$version" >> "$GITHUB_ENV"
       - name: Install console in isolation
         run: uv tool install --python '${{ steps.python.outputs.python-path }}' ./apps/atm-bd-console
       - name: Console tests
@@ -92,16 +91,12 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            sha256: 0f98747d9c1cba60a60f6e37d3eca2ccd2aa2f733348883b57705fe6a8d1b108
             python: "3.11"   # the floor
           - os: macos-latest
             target: aarch64-apple-darwin
-            sha256: 10b2d5f43ce6f2df847c31ba9763f4e66fdeae8262e0375784d79460564ddfef
             python: "3.14"   # what teams run
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      SC_COMPOSE_VERSION: "1.9.0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -119,27 +114,27 @@ jobs:
       - name: Warm the Python 3.11 script environment
         run: just warm-py311
 
-      # The scripts render with the sc-compose wheel; it is the same version as the CLI below
-      # (the newest release, the version `uv run --script` resolves for the `sc-compose >=` range in plugins/atm-bd-orchestration/manifest.yaml).
-      - name: Install Python test dependencies
-        run: python3 -m pip install pytest pydantic pyyaml "sc-compose==${SC_COMPOSE_VERSION}" "sc-sha>=1.7.0,<2"
-
-      # Same pinned release asset and checksum as atm-core's tools/bootstrap.toml.
-      - name: Install sc-compose ${{ env.SC_COMPOSE_VERSION }}
+      - name: Install the latest sc-compose release (>= 1.9.0)
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          asset="sc-compose_${SC_COMPOSE_VERSION}_${{ matrix.target }}.tar.gz"
-          curl -fsSL -o "$RUNNER_TEMP/$asset" \
-            "https://github.com/randlee/sc-compose/releases/download/v${SC_COMPOSE_VERSION}/$asset"
-          echo "${{ matrix.sha256 }}  $RUNNER_TEMP/$asset" | shasum -a 256 -c -
-          mkdir -p "$RUNNER_TEMP/sc-compose"
-          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/sc-compose"
+          gh release download --repo randlee/sc-compose --pattern "sc-compose_*_${{ matrix.target }}.tar.gz" --dir "$RUNNER_TEMP/sc-compose"
+          tar -xzf "$RUNNER_TEMP"/sc-compose/*.tar.gz -C "$RUNNER_TEMP/sc-compose"
           bin="$(find "$RUNNER_TEMP/sc-compose" -type f -name sc-compose | head -n 1)"
           test -n "$bin"
           mkdir -p "$HOME/.local/bin"
           install -m 0755 "$bin" "$HOME/.local/bin/sc-compose"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          version="$("$bin" --version | awk '{print $NF}')"
+          test "$(printf '1.9.0\n%s\n' "$version" | sort -V | head -n 1)" = 1.9.0
+          echo "SC_COMPOSE_VERSION=$version" >> "$GITHUB_ENV"
+
+      # The scripts render with the sc-compose wheel: the same version as the CLI above (the latest release, the
+      # version `uv run --script` resolves for the `sc-compose >=` floor in plugins/atm-bd-orchestration/manifest.yaml).
+      - name: Install Python test dependencies
+        run: python3 -m pip install pytest pydantic pyyaml "sc-compose==${SC_COMPOSE_VERSION}" "sc-sha>=1.7.0,<2"
 
       - name: Tool versions
         run: |
