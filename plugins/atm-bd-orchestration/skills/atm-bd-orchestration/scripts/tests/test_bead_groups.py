@@ -276,6 +276,13 @@ def load_groups(name: str):
 
 
 class SchemaIssuesTests(unittest.TestCase):
+    def test_bead_row_type_adapter_works_on_python_311(self):
+        groups = load_groups("bead_groups_python311_typed_dict")
+        from pydantic import TypeAdapter
+
+        self.assertEqual(TypeAdapter(groups.BeadRow).validate_python({"id": "bead"}, strict=True),
+                         {"id": "bead"})
+
     def test_closed_beads_are_not_schema_checked(self):
         """#578: a closed history bead that predates the models does not refuse the pour; open beads still are checked."""
         groups = load_groups("bead_groups_schema_issues")

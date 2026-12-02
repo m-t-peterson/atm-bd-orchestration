@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.8.0,<2"]
+# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.8.0,<2", "typing-extensions"]
 # ///
 # pyright: strict
 """Attach the bead groups of sprints and blocking findings, with their relations (diagram 07).
@@ -67,18 +67,21 @@ import re
 import string
 import subprocess
 import sys
-from types import ModuleType
-from typing import Mapping, NotRequired, Protocol, Sequence, TypedDict
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import ModuleType
+from typing import Protocol
+
 from pydantic import TypeAdapter
+from typing_extensions import NotRequired, TypedDict  # noqa: UP035
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS.parents[1] / "atm-beads" / "scripts"))
 import bead_formulas  # noqa: E402
-import transitions  # noqa: E402
 import repo_config  # noqa: E402
 import sprint_index_common  # noqa: E402
+import transitions  # noqa: E402
 from bead_formulas import Bd, BdError, attach_id  # noqa: E402
 from operation_models import JsonObject, JsonValue, matches_typeddict  # noqa: E402
 from stack_top import select_stack_top, stack_bead_id  # noqa: E402

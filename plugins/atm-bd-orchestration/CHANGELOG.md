@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.20.3] - 2026-12-01
+
+### Fixed
+- `bead-groups` uses `typing_extensions.TypedDict` so Pydantic can validate bead rows on Python 3.11.
+
 ## [0.20.2] - 2026-11-21
 
 ### Fixed
