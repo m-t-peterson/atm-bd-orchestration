@@ -348,7 +348,7 @@ def sc_compose_supported(version: str, pkg_dir: Path = PKG_DIR) -> bool:
 
 def sc_compose_upgrade(pkg_dir: Path = PKG_DIR) -> str:
     return (f"brew upgrade randlee/tap/sc-compose (or cargo install sc-compose --version '>={sc_compose_range(pkg_dir)}' --locked) "
-            "so the CLI is the version the script runtime resolves; `uv cache clean sc-compose` refreshes a stale wheel")
+            "(CLI and wheel each at or above that floor); `uv cache clean sc-compose` refreshes a stale wheel")
 
 
 def script_runtime_sc_compose_version() -> str:
@@ -699,19 +699,16 @@ def check_tools() -> None:
     if not sc_compose_supported(wheel_version):
         raise InstallError(f"the script runtime has the sc-compose wheel {wheel_version}, {needs}; "
                            f"install {sc_compose_upgrade()} and rerun")
-    if wheel_version != cli_version:
-        raise InstallError(f"the sc-compose CLI is {cli_version} and the script runtime's wheel is {wheel_version}; they must "
-                           f"be the same version; install {sc_compose_upgrade()} and rerun")
     try:
         from importlib.metadata import version
         __import__("sc_compose")
         interpreter_version = version("sc-compose")
     except (ImportError, PackageNotFoundError) as exc:
         raise InstallError(f"the installer interpreter {sys.executable} cannot load sc-compose; "
-                           f"reinstall with `uv tool install --upgrade atm-bd --with 'sc-compose>={cli_version}'`") from exc
-    if interpreter_version != cli_version:
-        raise InstallError(f"the sc-compose CLI is {cli_version} but the installer interpreter wheel is "
-                           f"{interpreter_version}; upgrade the app or host to sc-compose>={cli_version} and rerun")
+                           f"reinstall with `uv tool install --upgrade atm-bd --with 'sc-compose>={sc_compose_range()}'`") from exc
+    if not sc_compose_supported(interpreter_version):
+        raise InstallError(f"the installer interpreter wheel is sc-compose {interpreter_version}, {needs}; "
+                           f"upgrade the app or host to sc-compose>={sc_compose_range()} and rerun")
 
 
 def check_beads_server_mode(repo_root: Path) -> None:

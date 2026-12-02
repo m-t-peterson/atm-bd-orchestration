@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import subprocess
-from collections.abc import Iterator
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,14 +15,8 @@ from atm_bd_console import app as console
 from atm_bd_console.result import Ok
 from atm_bd_console.types import Config, Snapshot, State, StepResult
 
-
-@pytest.fixture(autouse=True, scope="session")
-def _fixed_atm_identity() -> Iterator[None]:
-    """Tests run as a fixed ATM identity, never the host's; a test needing other values overrides them."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("ATM_TEAM", "test-team")
-        patch.setenv("ATM_IDENTITY", "test-dev")
-        yield
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "plugins/atm-bd-orchestration/tests"))
+from host_isolation import _fixed_atm_identity  # noqa: F401  # pyright: ignore[reportMissingImports]
 
 
 @pytest.fixture

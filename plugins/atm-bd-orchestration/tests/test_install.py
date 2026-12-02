@@ -457,9 +457,10 @@ def shim_sc_compose(bin_dir: Path, cli: str, wheel: str, python_version: str = "
     ("2.0.0", "2.0.0", None),
     ("1.8.0", "1.8.0", "sc-compose CLI is sc-compose 1.8.0, the package needs >= 1.9.0"),
     ("1.9.0", "1.8.0", "the script runtime has the sc-compose wheel 1.8.0, the package needs >= 1.9.0"),
-    ("1.9.1", "1.9.0", "the sc-compose CLI is 1.9.1 and the script runtime's wheel is 1.9.0; they must be the same version"),
+    ("1.9.1", "1.9.0", None),
+    ("1.9.0", "1.10.0", None),
 ])
-def test_check_tools_accepts_one_sc_compose_version_in_the_range(tmp_path, monkeypatch, cli, wheel, refusal):
+def test_check_tools_accepts_each_sc_compose_at_or_above_the_floor(tmp_path, monkeypatch, cli, wheel, refusal):
     import importlib.metadata
     monkeypatch.setattr(importlib.metadata, "version", lambda _: wheel)
     shim_sc_compose(tmp_path / "bin", cli, wheel)
@@ -473,16 +474,16 @@ def test_check_tools_accepts_one_sc_compose_version_in_the_range(tmp_path, monke
     assert "brew upgrade randlee/tap/sc-compose" in str(caught.value)
 
 
-def test_install_refuses_installer_interpreter_mismatch_before_writes(tmp_path, monkeypatch):
+def test_install_refuses_installer_interpreter_below_floor_before_writes(tmp_path, monkeypatch):
     import importlib.metadata
     bin_dir = tmp_path / "bin"
     shim_sc_compose(bin_dir, "1.9.0", "1.9.0")
     monkeypatch.setenv("PATH", str(bin_dir))
-    monkeypatch.setattr(importlib.metadata, "version", lambda _: "1.9.1")
+    monkeypatch.setattr(importlib.metadata, "version", lambda _: "1.8.0")
     destination = tmp_path / "repo" / ".claude"
     result = install.prepare(str(PKG), str(destination), {})
     assert not destination.exists()
-    assert "installer interpreter wheel is 1.9.1" in str(result)
+    assert "installer interpreter wheel is sc-compose 1.8.0, the package needs >= 1.9.0" in str(result)
     assert "upgrade the app or host" in str(result)
 
 

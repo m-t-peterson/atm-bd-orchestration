@@ -1,21 +1,8 @@
 """Expose the lite hook fixture to pytest."""
-import os
-from collections.abc import Iterator
+import sys
 from pathlib import Path
 
-import pytest
 from lite_helpers import hooks  # noqa: F401
 
-
-@pytest.fixture(autouse=True, scope="session")
-def _fixed_atm_identity(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
-    """Tests run as a fixed ATM identity and without the host's bd config (HOME, BEADS_*); a test needing other values overrides them."""
-    with pytest.MonkeyPatch.context() as patch:
-        for name in [n for n in os.environ if n.startswith("BEADS_")]:
-            patch.delenv(name)
-        for name, sub in (("UV_CACHE_DIR", ".cache/uv"), ("UV_PYTHON_INSTALL_DIR", ".local/share/uv/python")):
-            patch.setenv(name, os.environ.get(name, str(Path.home() / sub)))
-        patch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
-        patch.setenv("ATM_TEAM", "test-team")
-        patch.setenv("ATM_IDENTITY", "test-dev")
-        yield
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from host_isolation import _fixed_atm_identity  # noqa: E402,F401

@@ -131,10 +131,9 @@ jobs:
           test "$(printf '1.9.0\n%s\n' "$version" | sort -V | head -n 1)" = 1.9.0
           echo "SC_COMPOSE_VERSION=$version" >> "$GITHUB_ENV"
 
-      # The scripts render with the sc-compose wheel: the same version as the CLI above (the latest release, the
-      # version `uv run --script` resolves for the `sc-compose >=` floor in plugins/atm-bd-orchestration/manifest.yaml).
+      # The scripts render with the sc-compose wheel, at or above the floor in plugins/atm-bd-orchestration/manifest.yaml.
       - name: Install Python test dependencies
-        run: python3 -m pip install pytest pydantic pyyaml "sc-compose==${SC_COMPOSE_VERSION}" "sc-sha>=1.7.0,<2"
+        run: python3 -m pip install pytest pydantic pyyaml "sc-compose>=1.9.0" "sc-sha>=1.7.0,<2"
 
       - name: Tool versions
         run: |
