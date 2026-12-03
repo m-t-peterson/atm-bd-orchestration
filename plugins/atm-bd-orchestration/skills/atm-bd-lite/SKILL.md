@@ -26,7 +26,8 @@ The profile policy routes QA to `quality-mgr` with `templates/qa.xml.j2`.
 The phase cron (`scripts/atm-bd-cron.py`) assigns each ready bead once. Dev and fix beads go to `dev_agent` with
 `dev_template`, each stacked as a new layer; QA beads go to `qa_agent` with `qa_template`, on the layer of the bead
 they check; a land bead goes to `lead` with `land_template`, on the stack top, once the top's CI passes and every QA
-bead of its sprint is closed with no open task.
+bead of its sprint that holds land is closed with no open task. The re-check of a non-blocking finding blocks the
+phase bead, not the sprint bead, so it does not hold land.
 
 Land cascades the stack down to the trunk: it merges the top layer's PR into the layer below, then each PR into its
 own base, and finally the bottom PR into the trunk. Before the first merge it records each layer's reviewed head on the
@@ -34,7 +35,7 @@ land bead (`reviewed_heads`). Each merge is bound to the head land expects: the 
 has merged into this layer's branch, the merge commit that step produced, which must have the reviewed head as a
 parent. Land then waits for that PR's own checks and merges only when at least one check is reported and every check
 passes; there is no setting that merges a layer without a passing check. The merge style is `MERGE_STYLE` in
-`scripts/atm-bd-cron.py`, the one place it is defined; land reads it there. Any refusal stops the cascade with one
+`scripts/atm-bd-cron.py`, the one place it is defined; land and QA read it there. Any refusal stops the cascade with one
 report that names a stable code (`LAND.FOREIGN_HEAD`, `LAND.NOT_DESCENDANT`, `LAND.CHECK_FAILED`,
 `LAND.NO_BLOCKING_CHECK`, `LAND.CONFLICT`, `LAND.REJECTED`, `LAND.MERGE_UNCONFIRMED`), the failed invariant, the
 stopped layer, the layers already merged and the next action; nothing below the stopped layer is touched. The land bead
@@ -45,6 +46,12 @@ QA findings are fixed, then checked again. The QA template's pour block pours ea
 carrying the dev template's `branch` (`fix/<id>`) and `stack_bead`, together with `<id>-qa`, the QA bead that re-checks
 the fix. A blocking finding and its re-check block the sprint bead, so the sprint lands only after the fix passes QA,
 and its land cascade then starts at the fix layer on top; a non-blocking one and its re-check block the phase bead.
+Each fix is also blocked by the QA bead that found it, which is how the cron counts fix rounds: a fix past `ROUND_CAP`
+(3, in `scripts/atm-bd-cron.py`) is reported once (`FIX.ROUND_CAP`) and not assigned. A finding id names one finding
+across every round: the pour block stops with `FINDING.ID_REPEATED` when an id already exists and this QA bead did not
+pour it. The close hook checks each finding's fix (`branch` `fix/<id>`, `stack_bead`) and its `<id>-qa` re-check
+(`checked_bead`, blocking the same bead) and refreshes both before it closes the QA bead. A QA bead given back
+reports once (`QA.REOPENED`) that its sprint's land waits for it.
 
 No lite step closes the phase root, and the phase cron stops only when it is closed. Once every land bead is closed
 and no dev, fix, QA or land bead or task is open, the cron reports to `lead`, once, the stack's bottom layer to confirm

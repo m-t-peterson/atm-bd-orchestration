@@ -1,6 +1,6 @@
 ---
 name: lite-qa-assignment
-version: 1.1.0
+version: 1.2.0
 description: QA assignment for the atm-bd-lite profile.
 format: xml
 required_variables: [task_id, phase, profile, repo, pr_number, branch, commit]
@@ -19,6 +19,18 @@ metadata:
     the primary checkout may be a different repository. An unknown local catalog is not evidence of a defect:
     verify the supplied PR base and head against the phase stack bead and report the catalog limitation.
     Report concrete evidence for every criterion.
+    Land merges every layer with one merge style, `MERGE_STYLE` in the installed `scripts/atm-bd-cron.py`. Read it and
+    the layer's mergeability with this block; a layer the repository will not merge that way is a blocking finding:
+
+```bash
+set -euo pipefail
+PHASE='{{ phase | string | cdata_escape }}'
+PROFILE=$(sed -n 's/^profile_path = "\([^"]*\)"$/\1/p' ".atm-bd/phase-$PHASE.toml")
+MERGE_STYLE=$(sed -n 's/^MERGE_STYLE = "\([^"]*\)".*$/\1/p' "$(dirname "$PROFILE")/scripts/atm-bd-cron.py")
+test -n "$MERGE_STYLE"
+printf 'land merges with %s\n' "$MERGE_STYLE"
+gh pr view '{{ pr_number | string | cdata_escape }}' --repo '{{ repo | string | cdata_escape }}' --json mergeable,mergeStateStatus
+```
     Close the QA task with PASS only when all criteria pass and no blocking or important findings remain;
     otherwise file findings and close with FAIL. Follow task-close T-CLOSE-03 and T-CLOSE-04.
     The task-close hook journals the bead update; never close or modify the QA bead directly.
@@ -27,7 +39,11 @@ metadata:
     Each finding is a `stage:fix` bead the scheduler assigns to a dev, who stacks the fix as a new layer on branch
     `fix/<id>`; the block also pours `<id>-qa`, the QA bead that re-checks that fix once it closes. A blocking finding
     and its re-check block the sprint bead, so the sprint does not land until the fix passes QA; a non-blocking one
-    and its re-check block the phase bead. A re-check that finds more pours the next fix the same way.
+    and its re-check block the phase bead. A re-check that finds more pours the next fix the same way; each fix waits
+    for the QA bead that found it, which is how the scheduler counts fix rounds (at most `ROUND_CAP`). A finding id
+    names one finding across every round: an id that already exists and was not poured by this QA bead stops the
+    block with `FINDING.ID_REPEATED`; give that finding a new id and rerun. Beads this QA bead poured are kept, so a
+    rerun after a failed close does not stop.
 
 ```bash
 set -euo pipefail
@@ -44,14 +60,25 @@ jq -ce '.[]' "$FINDINGS_FILE" | while IFS= read -r finding; do
   TITLE=$(printf '%s' "$finding" | jq -er '.title')
   DESCRIPTION=$(printf '%s' "$finding" | jq -er '.description')
   BLOCKING=$(printf '%s' "$finding" | jq -er '.blocking | if type == "boolean" then tostring else error("blocking must be boolean") end')
+  for BEAD in "$ID" "$ID-qa"; do
+    if EXISTING=$(bd show "$BEAD" --json 2>/dev/null); then
+      FOUND_BY=$(printf '%s' "$EXISTING" | jq -r '.[0].metadata.found_by // empty')
+      if [ "$FOUND_BY" != "$TASK_ID" ]; then
+        printf 'FINDING.ID_REPEATED: %s already exists (found by %s); give this finding a new id, then rerun this block.\n' \
+          "$BEAD" "${FOUND_BY:-another source}" >&2
+        exit 1
+      fi
+    fi
+  done
   bd show "$ID" --json >/dev/null 2>&1 ||
     bd create "$TITLE" --id "$ID" --force --type bug --description "$DESCRIPTION" --labels "phase-$PHASE,stage:fix" \
-      --metadata "$(jq -cn --arg sprint "$SPRINT" --arg phase "$ROOT" --arg stack "$STACK" --arg branch "fix/$ID" --argjson blocking "$BLOCKING" '{sprint_bead:$sprint,phase_bead:$phase,stack_bead:$stack,branch:$branch,blocking:$blocking}')"
+      --metadata "$(jq -cn --arg sprint "$SPRINT" --arg phase "$ROOT" --arg stack "$STACK" --arg branch "fix/$ID" --arg found "$TASK_ID" --argjson blocking "$BLOCKING" '{sprint_bead:$sprint,phase_bead:$phase,stack_bead:$stack,branch:$branch,blocking:$blocking,found_by:$found}')"
   bd show "$ID-qa" --json >/dev/null 2>&1 ||
     bd create "QA: $TITLE" --id "$ID-qa" --force --type task --description "Re-check the fix for $ID: $DESCRIPTION" \
       --acceptance "The fix layer for $ID resolves it: $DESCRIPTION" --labels "phase-$PHASE,stage:qa" \
-      --metadata "$(jq -cn --arg sprint "$SPRINT" --arg phase "$ROOT" --arg checked "$ID" '{sprint_bead:$sprint,phase_bead:$phase,checked_bead:$checked}')"
+      --metadata "$(jq -cn --arg sprint "$SPRINT" --arg phase "$ROOT" --arg checked "$ID" --arg found "$TASK_ID" '{sprint_bead:$sprint,phase_bead:$phase,checked_bead:$checked,found_by:$found}')"
   if [ "$BLOCKING" = true ]; then TARGET="$SPRINT"; else TARGET="$ROOT"; fi
+  bd dep add "$ID" --blocked-by "$TASK_ID"
   bd dep add "$TARGET" --blocked-by "$ID"
   bd dep add "$ID-qa" --blocked-by "$ID"
   bd dep add "$TARGET" --blocked-by "$ID-qa"

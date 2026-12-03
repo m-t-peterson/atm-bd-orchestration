@@ -191,8 +191,52 @@ def test_land_after_a_passed_fix_starts_its_cascade_on_the_stack_top():
     assert CRON.decide(after_fix(LANDING, qa, recheck, tasks=done, checks_head=HEAD), PARAMS) == []
 
 
+NON_BLOCKING_FIX = bead("F-2", T.Status.CLOSED, stage=T.Stage.FIX, branch="fix/F-2", stack_bead="stack", sprint="sprint")
 
-def test_merge_style_is_one_constant():
+
+def test_non_blocking_recheck_does_not_hold_land():
+    qa = bead("qa", T.Status.CLOSED, stage=T.Stage.QA, sprint="sprint", checked_bead="dev")
+    recheck = bead("F-2-qa", stage=T.Stage.QA, sprint="sprint", checked_bead="F-2", blocks_ids=["atm-phase-bo"])
+    [action] = CRON.decide(after_fix(LANDING, qa, NON_BLOCKING_FIX, recheck), PARAMS)
+    assert isinstance(action, T.Assign) and action.bead_id == "land"
+
+
+def test_blocking_recheck_still_holds_land():
+    qa = bead("qa", T.Status.CLOSED, stage=T.Stage.QA, sprint="sprint", checked_bead="dev")
+    recheck = bead("F-2-qa", stage=T.Stage.QA, sprint="sprint", checked_bead="F-2", blocks_ids=["sprint"])
+    assert CRON.decide(after_fix(LANDING, qa, NON_BLOCKING_FIX, recheck), PARAMS) == []
+
+
+def chain(rounds):
+    """dev -> qa finds F-1; each F-n-qa re-check finds F-(n+1); every fix is blocked by the QA bead that found it."""
+    beads = [bead("dev", T.Status.CLOSED, branch="work"),
+             bead("qa", T.Status.CLOSED, stage=T.Stage.QA, sprint="s-1", checked_bead="dev", blocks_ids=["F-1"])]
+    for n in range(1, rounds + 1):
+        beads.append(bead(f"F-{n}", T.Status.CLOSED, stage=T.Stage.FIX, branch=f"fix/F-{n}", stack_bead="stack",
+                          sprint="s-1"))
+        beads.append(bead(f"F-{n}-qa", T.Status.CLOSED, stage=T.Stage.QA, sprint="s-1", checked_bead=f"F-{n}",
+                          blocks_ids=[f"F-{n + 1}"]))
+    return beads
+
+
+@pytest.mark.parametrize("rounds", [1, 2, 3])
+def test_fix_within_the_round_cap_is_assigned(rounds):
+    fix = bead(f"F-{rounds}", stage=T.Stage.FIX, branch=f"fix/F-{rounds}", stack_bead="stack", sprint="s-1")
+    [action] = CRON.decide(facts(fix, beads=chain(rounds - 1)), PARAMS)
+    assert isinstance(action, T.Assign) and action.bead_id == f"F-{rounds}"
+
+
+def test_fix_past_the_round_cap_is_reported_once_not_assigned():
+    assert CRON.ROUND_CAP == 3
+    fix = bead("F-4", stage=T.Stage.FIX, branch="fix/F-4", stack_bead="stack", sprint="s-1")
+    [report] = CRON.decide(facts(fix, beads=chain(3)), PARAMS)
+    assert isinstance(report, T.Report)
+    assert (report.key, report.queue, report.bead_id) == ("cron:fix-round-cap:F-4", "fix", "F-4")
+    assert report.text.startswith("FIX.ROUND_CAP: F-4 would be fix round 4") and "cap 3" in report.text
+    assert "Next:" in report.text
+
+
+def test_merge_style_is_one_constant_beside_the_round_cap():
     source = Path(CRON.__file__).read_text()
     assert CRON.MERGE_STYLE == "--merge"
     assert source.count("--merge") == 1 and re.search(r'^MERGE_STYLE = "--merge"', source, re.MULTILINE)

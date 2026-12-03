@@ -38,6 +38,22 @@ def test_t_close_01_refused_reopens_and_returns_refuse_template(hooks):
     assert action_vars(action) == {"reason": "blocked on X"}
 
 
+def test_t_close_01_qa_give_back_reports_once_that_land_waits(hooks):
+    req = hook_request(caller=QA, task_id="bo-10-qa", outcome="refused", close_reason="cannot reach the PR")
+    reply, store = run(hooks, qa_bead(), req)
+    assert reply_data(reply)["result"] == "handled" and store.writes == [("reopen", "bo-10-qa", None, QA)]
+    [action] = reply_actions(reply)
+    reason = action_vars(action)["reason"]
+    assert reason.startswith("cannot reach the PR\n\nQA.REOPENED: bo-10-qa is open again")
+    assert "land of sprint-10 waits" in reason and "bd close" in reason
+
+
+def test_t_close_01_work_give_back_has_no_qa_report(hooks):
+    req = hook_request(caller=DEV, task_id="bo-10", outcome="refused", close_reason="blocked on X")
+    reply, _ = run(hooks, dev_bead(), req)
+    assert "QA.REOPENED" not in action_vars(reply_actions(reply)[0])["reason"]
+
+
 def test_t_close_01_cancelled_same_as_refused(hooks):
     req = hook_request(caller=DEV, task_id="bo-10", outcome="cancelled", close_reason="dup")
     reply, store = run(hooks, dev_bead(), req)
@@ -136,12 +152,21 @@ def findings_req(*findings):
                      findings=list(findings))
 
 
+def poured(finding_id, target, *, branch=None, stack="stack", recheck=True, checked=None, recheck_target=None):
+    """The beads the QA pour block makes for one finding: the fix and its <id>-qa re-check."""
+    fix = bead(finding_id, stage=T.Stage.FIX, branch=branch or f"fix/{finding_id}", stack_bead=stack, blocks_ids=[target])
+    if not recheck:
+        return [fix]
+    return [fix, bead(f"{finding_id}-qa", stage=T.Stage.QA, checked_bead=checked or finding_id,
+                      blocks_ids=[recheck_target or target])]
+
+
 def test_t_close_04_poured_findings_close_qa(hooks):
     findings = [{"id": "f-1", "blocking": True}, {"id": "f-2", "blocking": False}]
-    poured = [bead("f-1", blocks_ids=["sprint-10"]), bead("f-2", blocks_ids=["bo"])]
-    reply, store = run(hooks, qa_bead(), findings_req(*findings), *poured, target=LAYER)
+    beads = [*poured("f-1", "sprint-10"), *poured("f-2", "bo")]
+    reply, store = run(hooks, qa_bead(), findings_req(*findings), *beads, target=LAYER)
     assert reply_data(reply)["result"] == "handled"
-    assert store.refreshes == [["f-1", "f-2", "sprint-10", "bo"]]
+    assert store.refreshes == [["f-1", "f-1-qa", "f-2", "f-2-qa", "sprint-10", "bo"]]
     [(operation, bead_id, evidence, actor)] = store.writes
     assert (operation, bead_id, actor) == ("close", "bo-10-qa", QA)
     assert isinstance(evidence, T.QaFail) and evidence.sha == LAYER.head
@@ -153,15 +178,28 @@ def test_t_close_04_poured_findings_close_qa(hooks):
 
 def test_t_close_04_blocking_finding_not_blocking_sprint(hooks):
     finding = {"id": "f-1", "blocking": True}
-    reply, store = run(hooks, qa_bead(), findings_req(finding), bead("f-1", blocks_ids=["bo"]), target=LAYER)
+    reply, store = run(hooks, qa_bead(), findings_req(finding), *poured("f-1", "bo"), target=LAYER)
     expect_refused(reply, T.ErrorId.FINDINGS_NOT_POURED, store)
     assert "f-1" in reply_data(reply)["message"]
 
 
 def test_t_close_04_non_blocking_finding_must_block_phase(hooks):
     finding = {"id": "f-2", "blocking": False}
-    reply, store = run(hooks, qa_bead(), findings_req(finding), bead("f-2", blocks_ids=["sprint-10"]), target=LAYER)
+    reply, store = run(hooks, qa_bead(), findings_req(finding), *poured("f-2", "sprint-10"), target=LAYER)
     expect_refused(reply, T.ErrorId.FINDINGS_NOT_POURED, store)
+
+
+@pytest.mark.parametrize("beads,named", [
+    (poured("f-1", "sprint-10", recheck=False), "f-1-qa"),
+    (poured("f-1", "sprint-10", checked="bo-10"), "f-1-qa"),
+    (poured("f-1", "sprint-10", recheck_target="bo"), "f-1-qa"),
+    (poured("f-1", "sprint-10", branch="work"), "f-1"),
+    (poured("f-1", "sprint-10", stack=None), "f-1"),
+], ids=["no-recheck", "recheck-checks-other", "recheck-not-blocking", "fix-branch", "fix-no-stack"])
+def test_t_close_04_refuses_a_fix_without_its_recheck_contract(hooks, beads, named):
+    reply, store = run(hooks, qa_bead(), findings_req({"id": "f-1", "blocking": True}), *beads, target=LAYER)
+    expect_refused(reply, T.ErrorId.FINDINGS_NOT_POURED, store)
+    assert named in reply_data(reply)["message"]
 
 
 def test_t_close_04_finding_bead_missing(hooks):

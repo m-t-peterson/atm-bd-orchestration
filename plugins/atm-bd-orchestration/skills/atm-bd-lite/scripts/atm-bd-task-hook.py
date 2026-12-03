@@ -7,9 +7,33 @@
 TIMEOUT_MS = 2500
 
 import sys
-from atm_bd_types import (Hook, BeadPatch, BeadStore, CacheStore, ErrorId, HookAction, HookReply, HookRequest, PhaseFiles,
-                          PhaseFilesCli, Refusal, Status, Template)
+from atm_bd_types import (Hook, Bead, BeadPatch, BeadStore, CacheStore, ErrorId, HookAction, HookReply, HookRequest,
+                          PhaseFiles, PhaseFilesCli, Refusal, Stage, Status, Template)
 from atm_bd_types import CloseTransition as Transition
+
+
+def reopened(bead: Bead, reason: str) -> str:
+    """A QA bead given back reopens; say once that its sprint's land waits for it (QA.REOPENED)."""
+    if bead.stage != Stage.QA:
+        return reason
+    return (f"{reason}\n\nQA.REOPENED: {bead.id} is open again, so the land of {bead.sprint or 'its sprint'} waits for it. "
+            f"The scheduler assigns it again on its next tick. Next: fix the cause named above; if this QA is no longer "
+            f"needed, close {bead.id} with `bd close` so land can proceed.")
+
+
+def unpoured(finding_id: str, blocking: bool, bead: Bead, beads: BeadStore) -> Refusal | None:
+    """The pour block's contract for one finding: a stage:fix bead with branch fix/<id> and a stack_bead, and its
+    <id>-qa re-check (stage:qa, checked_bead = the fix), each blocking the sprint bead (blocking) or the phase bead."""
+    target = bead.sprint if blocking else bead.phase
+    if isinstance(fix := beads.show(finding_id), Refusal):
+        return fix
+    if fix.stage != Stage.FIX or fix.branch != f"fix/{finding_id}" or fix.stack_bead is None or not fix.blocks(target):
+        return Refusal(ErrorId.FINDINGS_NOT_POURED, ids=[finding_id], sprint=target or "")
+    if isinstance(recheck := beads.show(f"{finding_id}-qa"), Refusal):
+        return Refusal(ErrorId.FINDINGS_NOT_POURED, ids=[f"{finding_id}-qa"], sprint=target or "")
+    if recheck.stage != Stage.QA or recheck.checked_bead != finding_id or not recheck.blocks(target):
+        return Refusal(ErrorId.FINDINGS_NOT_POURED, ids=[f"{finding_id}-qa"], sprint=target or "")
+    return None
 
 
 def hook(req: HookRequest, beads: BeadStore, phases: PhaseFiles) -> HookReply:
@@ -31,7 +55,8 @@ def hook(req: HookRequest, beads: BeadStore, phases: PhaseFiles) -> HookReply:
         case Transition.GIVE_BACK:  # T-CLOSE-01
             if not (reason := req.close_reason):
                 return HookReply.refused(Refusal(ErrorId.CLOSE_REASON_EMPTY, bead=bead.id))
-            patch, action = BeadPatch.reopen(bead), HookAction.close(req, phase, phase.template(Template.REFUSE), reason)
+            patch = BeadPatch.reopen(bead)
+            action = HookAction.close(req, phase, phase.template(Template.REFUSE), reopened(bead, reason))
         case Transition.WORK_CLOSE:  # T-CLOSE-02
             if not req.close_report:
                 return HookReply.refused(Refusal(ErrorId.CLOSE_REPORT_NOT_INLINE, bead=bead.id))
@@ -67,16 +92,15 @@ def hook(req: HookRequest, beads: BeadStore, phases: PhaseFiles) -> HookReply:
                 return HookReply.refused(Refusal(ErrorId.STACK_NOT_RECORDED, branch=""))
             if verdict.sha != target.head:
                 return HookReply.refused(Refusal(ErrorId.QA_NOT_ON_STACK, sha=verdict.sha, branch=target.branch, head=target.head))
-            ids = [finding.id for finding in verdict.findings] + [bead.sprint]
+            # refresh the fixes and their re-checks, so the cron sees every <id>-qa before land can be assigned
+            ids = [item for finding in verdict.findings for item in (finding.id, f"{finding.id}-qa")] + [bead.sprint]
             if any(not finding.blocking for finding in verdict.findings):
                 ids.append(bead.phase)
             if (failed := beads.refresh(list(dict.fromkeys(ids)))) is not None:
                 return HookReply.refused(failed)
-            for finding in verdict.findings:  # each poured finding bead exists and blocks the sprint (blocking) or phase bead
-                if isinstance(poured := beads.show(finding.id), Refusal):
-                    return HookReply.refused(poured)
-                if not poured.blocks(bead.sprint if finding.blocking else bead.phase):
-                    return HookReply.refused(Refusal(ErrorId.FINDINGS_NOT_POURED, ids=[finding.id], sprint=bead.sprint or ""))
+            for finding in verdict.findings:
+                if (failed := unpoured(finding.id, finding.blocking, bead, beads)) is not None:
+                    return HookReply.refused(failed)
             patch, action = BeadPatch.close(bead, verdict), HookAction.close(req, phase, phase.template(Template.QA_FINDINGS), verdict)
         case Transition.LAND:  # T-CLOSE-05
             if isinstance(merged := req.merged(), Refusal):
