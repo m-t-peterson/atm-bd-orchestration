@@ -22,6 +22,8 @@ _REPO_PART = re.compile(r"[A-Za-z0-9_.-]+")
 # one repo spelling, and every URL built from it percent-encodes the space.
 _SPACED_PART = re.compile(r"[A-Za-z0-9_.-]+(?: +[A-Za-z0-9_.-]+)*")
 _SPACED_FIELDS = {"az": REPO_FORMS["az"]}
+# An Azure DevOps organization (or collection) never holds a '.', which origin_slug refuses there too.
+_NO_DOT_FIELDS = {"az": ("organization",)}
 
 
 def repo_form(name):
@@ -33,7 +35,8 @@ def split_repo(name, repo):
     """`repo` split into the named parts of the provider's form ({'owner': ..., 'name': ...} for gh). Raises
     ValueError with the provider's own message for an unknown provider, a wrong number of parts, or a part outside
     [A-Za-z0-9_.-] (an Azure DevOps name may also hold spaces between words, never at either end, as origin_slug
-    decodes My%20Project; any other character, a percent-encoded one included, is named, not reinterpreted)."""
+    decodes My%20Project, and an Azure organization holds no '.'; any other character, a percent-encoded one included,
+    is named, not reinterpreted)."""
     if name not in REPO_FORMS:
         raise ValueError(f"unknown provider {name!r}; use one of {', '.join(REPO_FORMS)}")
     form = REPO_FORMS[name]
@@ -50,6 +53,9 @@ def split_repo(name, repo):
             what = f"the character {bad!r}" if bad else "an empty part"
             allowed = "letters, digits, '.', '_' and '-' only" + (" (and spaces between words)" if spaced else "")
             raise ValueError(f"repo {repo!r}: the {field} has {what}; {name} names it {repo_form(name)} with {allowed}")
+        if field in _NO_DOT_FIELDS.get(name, ()) and "." in part:
+            raise ValueError(f"repo {repo!r}: the {field} has the character '.'; {name} names it {repo_form(name)} with "
+                             f"letters, digits, '_' and '-' in the {field} (and spaces between words)")
     return dict(zip(form, parts))
 
 

@@ -280,6 +280,7 @@ def test_azure_reads_name_the_configured_organization(recorded_runner):
     ("az", "org/my%20project/name", "spaces between words"),
     ("az", "org/my project/bad name ", "the repository has the character ' '"),
     ("az", " my org/project/name", "the organization has the character ' '"),
+    ("az", "my.org/project/name", "the organization has the character '.'"),
     ("az", "org/my:project/name", "the project has the character ':'"),
     ("gh", "my owner/name", "the owner has the character ' '"),
 ])
