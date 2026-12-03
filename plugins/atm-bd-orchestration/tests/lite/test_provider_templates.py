@@ -28,7 +28,7 @@ LAYERS = [{"branch": "work", "head": H0, "pr": 41, "base": "main"},
 PASSING = {"gh": ["SUCCESS"], "az": ["approved"]}
 
 FAKE = r'''
-import hashlib, json, os, sys
+import hashlib, json, os, re, sys
 state_path, log_path = os.environ["FAKE_STATE"], os.environ["FAKE_LOG"]
 state = json.load(open(state_path))
 tool, args = os.path.basename(sys.argv[1]), sys.argv[2:]
@@ -100,9 +100,15 @@ elif tool == "az":
     if args[:2] == ["devops", "invoke"] and opt("--resource") == "commits":
         sha = [r for r in args if r.startswith("commitId=")][0].split("=", 1)[1]
         out(state["commits"].get(sha, []))
-    elif args[:2] == ["devops", "invoke"]:
-        number = [r for r in args if r.startswith("pullRequestId=")][0].split("=", 1)[1]
-        body = json.load(open(opt("--in-file")))
+    elif args[0] == "rest":
+        # the repository-scoped route: .../_apis/git/repositories/<repo>/pullrequests/<n>?api-version=7.1
+        uri = opt("--uri")
+        match = re.fullmatch(r"https://dev\.azure\.com/[^/]+/[^/]+/_apis/git/repositories/[^/]+/pullrequests/(\d+)"
+                             r"\?api-version=7\.1", uri)
+        if opt("--method") != "patch" or match is None or not opt("--body").startswith("@"):
+            sys.exit(f"unexpected az rest {args}")
+        number = match[1]
+        body = json.load(open(opt("--body")[1:]))
         entry["number"], entry["body"] = number, body
         options = body.get("completionOptions", {})
         ok = (body.get("status") == "completed" and options.get("mergeStrategy") == "noFastForward"
