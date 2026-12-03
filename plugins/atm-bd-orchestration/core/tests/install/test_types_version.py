@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[5]
 CORE = ROOT / "plugins/atm-bd-orchestration/core"
 TYPES = ROOT / "crates/atm-bd-types"
-LITE = ROOT / "plugins/atm-bd-orchestration/skills/atm-bd-lite"
+LITE = ROOT / "plugins/atm-bd-orchestration/core/tests/fixtures/lite-profile"
 
 
 def read_toml(path: Path) -> dict:

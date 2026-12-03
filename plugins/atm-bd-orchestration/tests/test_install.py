@@ -1417,3 +1417,32 @@ def test_prepare_refuses_installer_below_python_floor(tmp_path, monkeypatch):
     assert "UNSUPPORTED_PYTHON: installer interpreter" in result["message"]
     assert "uv tool install --upgrade atm-bd" in result["message"]
     assert not destination.exists()
+
+
+def _lite_copy(harness: Path, version: str) -> Path:
+    skill = harness / "skills/atm-bd-lite"
+    for rel in installer_execution.LITE_STALE_FILES:
+        (skill / rel).parent.mkdir(parents=True, exist_ok=True)
+        (skill / rel).write_text("x\n")
+    (skill / "SKILL.md").write_text(f"---\nname: atm-bd-lite\nversion: {version}\n---\n")
+    return skill
+
+
+def test_a_lite_copy_this_package_distributed_is_removed(tmp_path):
+    skill = _lite_copy(tmp_path / ".claude", "0.21.0")
+    line = install.remove_stale_lite(tmp_path / ".claude")
+    assert line == (f"atm-bd-lite 0.21.0 removed from {skill}: {len(installer_execution.LITE_STALE_FILES)} stale file(s); "
+                    "atm-bd-lite now ships with atm-bd")
+    assert not skill.exists() and (tmp_path / ".claude/skills").is_dir()
+
+
+def test_a_newer_lite_copy_belongs_to_atm_bd_and_is_kept(tmp_path):
+    skill = _lite_copy(tmp_path / ".claude", "0.22.0")
+    before = {p: p.read_bytes() for p in skill.rglob("*") if p.is_file()}
+    line = install.remove_stale_lite(tmp_path / ".claude")
+    assert line == f"atm-bd-lite 0.22.0 kept at {skill}: not a copy this package distributed (atm-bd owns it)"
+    assert {p: p.read_bytes() for p in skill.rglob("*") if p.is_file()} == before
+
+
+def test_no_lite_copy_prints_nothing(tmp_path):
+    assert install.remove_stale_lite(tmp_path / ".claude") is None

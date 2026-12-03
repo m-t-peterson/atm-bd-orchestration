@@ -7,6 +7,7 @@
 ### Changed
 - Dev and sanity closes no longer refuse on ownership (assignee differs from the caller, or bead and task assignees differ); invalid beads are refused only at assign time.
 - Cron sends run as the repository `tool_identity` (default `atm-bd@tool`) through `ATM_IDENTITY`/`ATM_TEAM`, never `--as`; `atm task assign` runs as the phase lead (`--as <lead>`).
+- atm-bd-lite moved to atm-bd (randlee/atm-bd) and is no longer distributed here; the installer removes stale atm-bd-lite copies at version <= 0.21.0 and keeps newer ones.
 - The sc-compose requirement is a floor only, `>= 1.9.0` (no upper bound); CI installs the latest sc-compose release.
 
 ### Fixed

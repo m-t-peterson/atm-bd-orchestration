@@ -109,16 +109,6 @@ def test_host_source_names_no_profile():
             assert profile not in text, f"{path.relative_to(package)} names {profile!r}"
 
 
-def test_shipped_lite_profile_loads():
-    skill = Path(__file__).resolve().parents[3] / "skills/atm-bd-lite/profile.toml"
-    loaded = load_profile(skill)
-    assert not isinstance(loaded, Refusal), loaded
-    policy = load_policy(loaded)
-    assert isinstance(policy, Policy) and policy.params.text("qa_agent") == "quality-mgr"
-    cron = load_cron(loaded)
-    assert cron is not None and not isinstance(cron, Refusal)
-
-
 TEMPLATES = [(f"/r/{n}", "/r", b"ok") for n in range(5)]
 
 

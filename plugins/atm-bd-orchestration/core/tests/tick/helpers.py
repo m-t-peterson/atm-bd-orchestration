@@ -22,7 +22,7 @@ from atm_bd_types import (
 from atm_bd_core import CommandResult, Ports
 from atm_bd_types._native import _bead, _layer, _stack
 
-SHIPPED = Path(__file__).resolve().parents[3] / "skills" / "atm-bd-lite"
+SHIPPED = Path(__file__).resolve().parents[1] / "fixtures" / "lite-profile"
 LEAD = "lead-agent"
 QA = "qa-agent"
 STARTUP_PARAMS = 'dev_agent = "dev-agent"\nlead = "lead-agent"\ndev_startup = "dev instructions"\nqa_startup = "qa instructions"\nlead_startup = "lead instructions"\n'

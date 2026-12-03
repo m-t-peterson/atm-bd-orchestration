@@ -15,7 +15,7 @@ from atm_bd_core.profile import LoadedProfile, load_profile
 from atm_bd_types import ErrorId, Profile, Refusal, Status
 
 ROOT = Path(__file__).resolve().parents[5]
-PROFILE = ROOT / "plugins/atm-bd-orchestration/skills/atm-bd-lite/profile.toml"
+PROFILE = ROOT / "plugins/atm-bd-orchestration/core/tests/fixtures/lite-profile/profile.toml"
 
 
 def list_response(argv, calls, tmp_path):
