@@ -19,6 +19,12 @@ release that ships lite, because it is what Radiant's lite team runs.
 The union adds one test that only it can hold, `plugins/atm-bd-orchestration/core/tests/collect/test_repo_form_equivalence.py`
 (the full installer's `origin_slug` against core's `split_repo` and the console), offered with C's core part.
 
+A live lite land on Azure DevOps (HitlCore, 2026-12-03) found three defects in the previous pin, `bb50673a`. C-core, C and
+this union now carry their fixes (C-core only the core part): `az repos pr create` names `--project` and `--repository`; the az
+merge PATCHes the repository-scoped pull request route with `az rest`, since `az devops invoke` resolves `pullRequests` to
+a GET-only project route; and land polls again for a merge commit that reads back after the completed state, instead of
+stopping at once with `LAND.MERGE_UNCONFIRMED`. The parts in lite's files are C's and are held with C-lite.
+
 ## Do not upgrade a checkout that uses this pin to v0.21.0 or later
 
 atm-bd-orchestration v0.21.0's installer deletes an installed atm-bd-lite copy whose `SKILL.md` version is at or below
