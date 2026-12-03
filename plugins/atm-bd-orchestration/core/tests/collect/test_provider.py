@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import tomllib
 
+import jmespath
 import pytest
 from atm_bd_core.collect.provider import (REPO_FORMS, assignment_provider, pr_bases, remote_provider,
                                           resolve_provider, split_repo, top_checks, valid_repo)
@@ -212,6 +213,41 @@ def test_azure_policy_evaluations_map_to_check_states(recorded_runner, states, e
     assert provider is not None and error is None
     layer = SimpleNamespace(pr=7, head="a" * 40)
     runner = recorded_runner({"stdout": layer.head}, {"stdout": json.dumps(states)}, {"stdout": layer.head})
+    value, error = top_checks(runner, provider, layer)
+    assert error is None and value is not None and value.state == expected
+
+
+def _policy(status, *, build=False, blocking=True):
+    """One `az repos pr policy list` evaluation, reduced to the fields the shipped query reads."""
+    return {"status": status, "configuration": {"isBlocking": blocking,
+                                                "type": {"displayName": "Build" if build else "Minimum number of reviewers"}}}
+
+
+@pytest.mark.parametrize(("evaluations", "mapped", "expected"), [
+    ([_policy("rejected", build=True)], ["rejected"], CheckState.FAILING),  # a failed Build policy
+    ([_policy("rejected")], ["waiting"], CheckState.PENDING),  # a rejecting reviewer is still waiting, not a failure
+    ([_policy("rejected", build=True), _policy("rejected")], ["rejected", "waiting"], CheckState.FAILING),
+    ([_policy("approved", build=True), _policy("approved")], ["approved", "approved"], CheckState.PASSING),
+    ([_policy("approved", build=True), _policy("running", build=True), _policy("queued")],
+     ["approved", "running", "queued"], CheckState.PENDING),
+    ([_policy("rejected", build=True, blocking=False), _policy("rejected", blocking=False)], [], CheckState.NONE),
+    ([_policy("approved", build=True), _policy("rejected", blocking=False)], ["approved"], CheckState.PASSING),
+    ([], [], CheckState.NONE),
+])
+def test_the_shipped_azure_checks_query_maps_policy_evaluations_to_check_states(recorded_runner, evaluations, mapped,
+                                                                              expected):
+    """Applies the query providers.toml ships (the string az hands to its JMESPath evaluator) to sample policy
+    evaluations, then feeds its output to top_checks: a Build rejected is failing, any other blocking policy's
+    rejected is waiting, and a non-blocking policy is left out."""
+    provider, error = resolve_provider(recorded_runner(), "az")
+    assert provider is not None and error is None
+    argv = provider["checks"]
+    query = argv[argv.index("--query") + 1]
+    assert query == AZ_CHECKS_QUERY
+    output = jmespath.search(query, evaluations)
+    assert output == mapped
+    layer = SimpleNamespace(pr=7, head="a" * 40)
+    runner = recorded_runner({"stdout": layer.head}, {"stdout": json.dumps(output)}, {"stdout": layer.head})
     value, error = top_checks(runner, provider, layer)
     assert error is None and value is not None and value.state == expected
 
