@@ -5,25 +5,27 @@ existing `atm task assign` path." Who and with what template: policy.toml params
 """
 TIMEOUT_MS = 2500
 
-from atm_bd_types import Action, Assign, AssignVars, CheckState, Params, PhaseFacts, Report, ReviewTarget, Stage, Status
+from atm_bd_types import (Action, Assign, AssignVars, CheckState, Params, PhaseFacts, Report, ReviewTarget, Stage, Status,
+                          TaskState)
 
 
 def decide(facts: PhaseFacts, params: Params) -> list[Action]:
     if facts.tasks is None:
         return []  # do not assign when the ATM task list is unavailable
     existing = {task.task_id for task in facts.tasks}
+    running = {task.task_id for task in facts.tasks if task.state != TaskState.COMPLETE}
     actions: list[Action] = []
     for bead in facts.ready or []:
         if bead.id in existing or bead.status != Status.OPEN or bead.stage not in (Stage.DEV, Stage.QA, Stage.LAND):
             continue
-        if bead.stage == Stage.QA and bead.checked_bead in existing:
+        if bead.stage == Stage.QA and bead.checked_bead in running:
             continue  # bead close may have journaled before its ATM close action failed
         if bead.stage == Stage.LAND:
             if facts.beads is None:
                 continue  # cannot establish that QA tasks have finished
-            if any(item.stage == Stage.QA and item.sprint == bead.sprint and item.id in existing
-                   for item in facts.beads):
-                continue
+            if any(item.stage == Stage.QA and item.sprint == bead.sprint
+                   and (item.id in running or item.status != Status.CLOSED) for item in facts.beads):
+                continue  # a QA of this sprint has not finished: its bead is open or its task is not complete
         if bead.stage == Stage.QA:
             agent_key, template_key = "qa_agent", "qa_template"
         elif bead.stage == Stage.DEV:

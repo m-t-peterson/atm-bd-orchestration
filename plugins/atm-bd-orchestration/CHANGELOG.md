@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- atm-bd-lite cron (hardening): land, and a QA bead, now count only tasks that are not `complete`, and land also waits while any QA bead of its sprint is open. ATM's task list already returns only open tasks, so this does not fix a hang; it keeps the guards correct if a task read ever includes completed tasks. A bead that has a task of any state is still never assigned again.
+
 ## [0.20.2] - 2026-11-21
 
 ### Fixed

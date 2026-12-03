@@ -55,6 +55,37 @@ def test_land_waits_for_open_qa_task_in_same_sprint():
     assert CRON.decide(facts(landing, tasks=[task], beads=[qa]), PARAMS) == []
 
 
+@pytest.mark.parametrize("state", [T.TaskState.ASSIGNED, T.TaskState.ACTIVE])
+def test_land_waits_for_qa_task_that_is_not_complete(state):
+    landing = bead("land", stage=T.Stage.LAND, sprint="sprint")
+    qa = bead("qa", T.Status.CLOSED, stage=T.Stage.QA, sprint="sprint")
+    task = T.TaskFact("qa", QA, state, "qa")
+    assert CRON.decide(facts(landing, tasks=[task], beads=[qa]), PARAMS) == []
+
+
+def test_land_is_assigned_after_its_sprint_qa_task_completed():
+    landing = bead("land", stage=T.Stage.LAND, sprint="sprint")
+    qa = bead("qa", T.Status.CLOSED, stage=T.Stage.QA, sprint="sprint")
+    other = bead("other-qa", stage=T.Stage.QA, sprint="other")
+    task = T.TaskFact("qa", QA, T.TaskState.COMPLETE, "qa")
+    [action] = CRON.decide(facts(landing, tasks=[task], beads=[qa, other]), PARAMS)
+    assert isinstance(action, T.Assign) and action.to == LEAD and action.bead_id == "land"
+
+
+def test_land_waits_for_open_qa_bead_of_its_sprint_without_a_task():
+    landing = bead("land", stage=T.Stage.LAND, sprint="sprint")
+    qa = bead("qa", stage=T.Stage.QA, sprint="sprint")
+    assert CRON.decide(facts(landing, beads=[qa]), PARAMS) == []
+
+
+def test_completed_task_still_dedupes_its_bead_and_does_not_hold_qa():
+    qa = bead("qa", stage=T.Stage.QA, checked_bead="dev")
+    done = T.TaskFact("dev", "dev", T.TaskState.COMPLETE, "dev")
+    [action] = CRON.decide(facts(qa, tasks=[done]), PARAMS)
+    assert isinstance(action, T.Assign) and action.bead_id == "qa"
+    assert CRON.decide(facts(qa, tasks=[T.TaskFact("qa", QA, T.TaskState.COMPLETE, "qa")]), PARAMS) == []
+
+
 @pytest.mark.parametrize("state,head,expected", [(T.CheckState.PENDING, HEAD, None),
     (T.CheckState.NONE, HEAD, None), (T.CheckState.PASSING, "b" * 40, None),
     (T.CheckState.FAILING, HEAD, "report"), (T.CheckState.PASSING, HEAD, "assign"), (None, HEAD, None)])
