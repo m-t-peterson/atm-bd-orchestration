@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.8.0,<2"]
+# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.9.0", "sc-composer-beads>=1.9.0"]
 # ///
 """Sanity-only daemon task.close adapter. Existing close scripts remain independent.
 
@@ -352,7 +352,6 @@ def prepare(runtime, sanity):
     require(bool(assignments), "assignment", "sanity task has no assignment", "phase-lead")
     values["round"] = len(assignments)
     assignment = assignments[-1]
-    require(assignment.get("assignee") == runtime.identity, "caller", "only assigned sanity agent may close")
     assignment_ref = assignment.get("message_id") or assignment.get("seq")
     require(assignment_ref is not None, "assignment", "current assignment has no message id or sequence", "phase-lead")
     submitted_assignment_ref = values.get("assignment_id")
@@ -365,7 +364,6 @@ def prepare(runtime, sanity):
     require(bool(dev_assignments), "dev assignment", "dev task has no assignment", "phase-lead")
     dev_agent = dev_assignments[-1].get("assignee")
     require(isinstance(dev_agent, str) and bool(dev_agent), "dev assignee", "missing dev task assignee", "phase-lead")
-    require(dev.get("assignee") == dev_agent, "dev assignee", "bead and task assignees differ", "phase-lead")
     lead = runtime.lead()
     key = digest([runtime.team, task, assignment_ref])
     signature = digest([submitted_assignment_ref, commit, base, values.get("run_id"), verdict, findings])
@@ -387,9 +385,9 @@ def prepare(runtime, sanity):
             raise Failure("SANITY_CLOSE.CONFIG", f"reassignment configuration: {error}", "phase-lead") from error
         notes = f"sanity FAIL round {values.get('round', 1)} at {commit}:\n" + "\n".join(
             f"{item['deliverable']}. {item['issue']}" for item in findings)
-        writes.append([dev_id, "update", {"append_notes": notes}, {"assignee": dev_agent}])
+        writes.append([dev_id, "update", {"append_notes": notes}, {"assignee": dev.get("assignee") or ""}])
         if dev.get("status") != "open":
-            writes.append([dev_id, "update", {"status": "open"}, {"assignee": dev_agent}])
+            writes.append([dev_id, "update", {"status": "open"}, {"assignee": dev.get("assignee") or ""}])
         if sanity.get("status") != "open" or sanity.get("assignee"):
             writes.append([task, "update", {"status": "open", "assignee": ""}, {"assignee": sanity.get("assignee") or ""}])
     return {"key": key, "signature": signature, "task_id": task, "dev_id": dev_id,

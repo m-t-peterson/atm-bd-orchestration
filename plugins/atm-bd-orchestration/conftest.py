@@ -16,4 +16,6 @@ def _profile_suites(package: Path) -> list[str]:
     return [f"tests/{path.name}" for path in sorted(tests.iterdir()) if path.is_dir() and path.name in names]
 
 
+from host_isolation import _fixed_atm_identity  # noqa: E402,F401  # pyright: ignore[reportMissingImports]
+
 collect_ignore = ["skills", "agents", *_profile_suites(PKG)]

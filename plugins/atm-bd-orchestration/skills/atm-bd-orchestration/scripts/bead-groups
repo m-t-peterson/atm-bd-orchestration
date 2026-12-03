@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.8.0,<2"]
+# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.9.0", "sc-composer-beads>=1.9.0"]
 # ///
 # pyright: strict
 """Attach the bead groups of sprints and blocking findings, with their relations (diagram 07).
@@ -27,7 +27,7 @@ beads. Quality-mgr pours fix-verification failures before closing QA; a closed
 FAIL may also pour its own next round when it remains within the QA round cap.
 
 For every target it attaches the group's formula under the target's sprint
-container with `sc-compose bead attach`, together with the relations from
+container with the sc-compose attach API (`sc_composer_beads.attach`), together with the relations from
 `<formula>.relations.json`: `validates` (E1 option); for a sprint, its dev
 bead `blocks` on the initial sanity bead of each predecessor in the phase's
 plan file depends_on (under option A, which pours no sanity bead, on its dev
@@ -43,8 +43,8 @@ pair), a removed edge, a missing bead, or a bead at a poured id from another
 formula revision refuses that target, with sc-compose's typed code, before
 anything is written.
 
---validate writes nothing: it previews each attach (`sc-compose bead
-preview-attach`) and reports every missing bead, missing edge and
+--validate writes nothing: it previews each attach
+(`sc_composer_beads.preview_attach`) and reports every missing bead, missing edge and
 SanityBead schema problem; a relation to a bead that does not exist yet is
 reported as a missing bead.
 
@@ -65,26 +65,28 @@ import argparse
 import json
 import re
 import string
-import subprocess
 import sys
-from types import ModuleType
-from typing import Mapping, NotRequired, Protocol, Sequence, TypedDict
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import ModuleType
+from typing import Protocol
+
+import sc_composer_beads as beads
 from pydantic import TypeAdapter
+from typing_extensions import NotRequired, TypedDict  # noqa: UP035
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS.parents[1] / "atm-beads" / "scripts"))
 import bead_formulas  # noqa: E402
-import transitions  # noqa: E402
 import repo_config  # noqa: E402
 import sprint_index_common  # noqa: E402
+import transitions  # noqa: E402
 from bead_formulas import Bd, BdError, attach_id  # noqa: E402
 from operation_models import JsonObject, JsonValue, matches_typeddict  # noqa: E402
 from stack_top import select_stack_top, stack_bead_id  # noqa: E402
 
 SCHEMA = "atm-bd-orchestration/bead-groups/v1"
-SC_COMPOSE_TIMEOUT_SECONDS = 120
 SUCCESS, FAILED, USAGE, PROBLEMS = 0, 2, 3, 5
 from qa_reviewers import qa_capable_reviewer, qa_capable_reviewers
 
@@ -261,21 +263,6 @@ class Target(TypedDict):
 Relation = TypedDict("Relation", {"from": str, "to": str, "type": str})
 
 
-class AttachRequest(TypedDict):
-    schema: str
-    operation: str
-    working_directory: str
-    template: str
-    rendered_formula: str
-    compose_variables: Compose
-    formula_name: str
-    bead_variables: dict[str, JsonValue]
-    parent: str
-    ref: str
-    relations: list[Relation]
-    pour_authorization: NotRequired[str]
-
-
 class GraphNode(TypedDict):
     id: str
     action: str
@@ -289,33 +276,6 @@ class Graph(TypedDict):
     nodes: list[GraphNode]
     edges: list[GraphEdge]
     plan_path: NotRequired[str]
-
-
-class ReceiptError(TypedDict):
-    code: str
-    message: NotRequired[str]
-
-
-class ReceiptStage(TypedDict):
-    outcome: str | dict[str, JsonObject]
-    stderr_excerpt: NotRequired[str]
-
-
-class Diagnostic(TypedDict):
-    code: NotRequired[str]
-    message: NotRequired[str]
-
-
-class ReceiptPayload(TypedDict):
-    outcome: str | dict[str, JsonObject] | None
-    graph: NotRequired[Graph]
-    error: NotRequired[ReceiptError]
-    stages: NotRequired[list[ReceiptStage]]
-
-
-class Receipt(TypedDict):
-    payload: ReceiptPayload
-    diagnostics: NotRequired[list[Diagnostic]]
 
 
 class PlanDocument(TypedDict):
@@ -707,54 +667,41 @@ class Run:
         stem = f"{target['id']}.{compose_string(target['compose'], 'ref')}.{formula}"
         relations, missing = self.relations(target, preview=preview)
         # The attach reads the rendered formula by path, so it stays beside its request; nothing goes in bd's registry.
-        operation = "preview_attach" if preview else "attach"
-        request: AttachRequest = {
-            "schema": "sc-compose/beads/v1", "operation": operation, "working_directory": str(self.repo),
-            "template": str(template), "rendered_formula": str(out / f"{stem}.formula.toml"),
+        operation = beads.BeadOperation.PREVIEW_ATTACH if preview else beads.BeadOperation.ATTACH
+        request = beads.BeadComposeRequest(
+            self.repo, template, out / f"{stem}.formula.toml", target["compose"], operation=operation,
+            formula_name=formula, bead_variables={}, parent=compose_string(target["compose"], "parent"),
+            ref=compose_string(target["compose"], "ref"), relations=[{"from": r["from"], "to": r["to"], "type": r["type"]} for r in relations],
+            pour_authorization=None if preview else beads.PourAuthorization.CREATE_PERSISTENT_BEADS)
+        request_record: dict[str, object] = {
+            "schema": request.schema, "operation": operation, "working_directory": str(self.repo),
+            "template": str(template), "rendered_formula": request.rendered_formula,
             "compose_variables": target["compose"], "formula_name": formula, "bead_variables": {},
-            "parent": compose_string(target["compose"], "parent"),
-            "ref": compose_string(target["compose"], "ref"), "relations": relations,
-        }
+            "parent": request.parent, "ref": request.ref, "relations": relations}
         if not preview:
-            request["pour_authorization"] = "CreatePersistentBeads"
+            request_record["pour_authorization"] = beads.PourAuthorization.CREATE_PERSISTENT_BEADS
         path = out / f"{stem}.request.json"
-        path.write_text(json.dumps(request, indent=2) + "\n")
-        subcommand = operation.replace("_", "-")
-        command = ["sc-compose", "bead", subcommand, "--request", str(path), "--json"]
+        path.write_text(json.dumps(request_record, indent=2) + "\n")
+        receipt_path = out / f"{stem}.{operation.replace('_', '-')}.receipt.json"
         try:
-            proc = subprocess.run(command, cwd=self.repo, text=True, capture_output=True, timeout=SC_COMPOSE_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired as exc:
-            raise TargetError("BEAD_GROUPS_POUR_TIMEOUT", f"{' '.join(command)} timed out after {SC_COMPOSE_TIMEOUT_SECONDS} seconds; "
-                              f"inspect request {path} and any partially created beads before retrying") from exc
-        (out / f"{stem}.{subcommand}.receipt.json").write_text(proc.stdout)
-        try:
-            decoded: object = json.loads(proc.stdout)
-            if not matches_typeddict(decoded, Receipt):
-                raise ValueError("invalid sc-compose receipt")
-            receipt = decoded
-            payload = receipt["payload"]
-        except (ValueError, KeyError, TypeError) as exc:
-            raise TargetError("BEAD_GROUPS_POUR_FAILED", f"attach gave no receipt (exit {proc.returncode}): {proc.stderr.strip()}") from exc
-        if proc.returncode or payload.get("outcome") != "succeeded":
-            outcome = payload.get("outcome")
-            diagnostics = receipt.get("diagnostics", [])
-            diagnostic_code = diagnostics[0].get("code") if diagnostics else None
-            diagnostic_message = diagnostics[0].get("message", "") if diagnostics else ""
-            error = payload.get("error")
-            code_value = (error.get("code") if error else None
-                    or (next(iter(next(iter(outcome.values())).values())) if isinstance(outcome, dict) else None)
-                    or diagnostic_code or "BEAD_GROUPS_POUR_FAILED")
-            failed = [s for s in payload.get("stages", []) if s.get("outcome") != "succeeded"]
-            failed_detail = failed[-1].get("stderr_excerpt", "") if failed else ""
-            error_detail = error.get("message", "") if error else ""
-            detail = error_detail or failed_detail or diagnostic_message
-            if code_value == "BEADS_GRAPH_CONFLICT" and "provenance_differs" in detail:
+            receipt = (beads.preview_attach if preview else beads.attach)(request)
+        except beads.BeadComposeError as exc:
+            receipt_path.write_text(json.dumps({"code": exc.code, "stage": exc.stage, "message": exc.message,
+                                                "details": exc.details, "recovery": exc.recovery}, indent=2) + "\n")
+            recovery = f"; {exc.recovery}" if exc.recovery else ""
+            raise TargetError(exc.code, f"attach of {target['id']}: {exc.message}{recovery}; request {path}") from exc
+        receipt_path.write_text(json.dumps(receipt.to_json(), indent=2) + "\n")
+        if receipt.outcome.kind != "succeeded":
+            failed = [s for s in receipt.stages if s.outcome.kind != "succeeded"]
+            detail = failed[-1].stderr_excerpt if failed else ""
+            code = receipt.outcome.code or "BEAD_GROUPS_POUR_FAILED"
+            if code == beads.BEADS_GRAPH_CONFLICT and "provenance_differs" in detail:
                 detail += "; conflicting field: metadata.sc_compose_graph"
-            code = code_value if isinstance(code_value, str) else "BEAD_GROUPS_POUR_FAILED"
-            raise TargetError(code, f"attach of {target['id']} (sc-compose exit {proc.returncode}): {detail}")
-        if "graph" not in payload:
+            raise TargetError(code, f"attach of {target['id']} ({receipt.outcome.kind}): {detail}")
+        raw_graph: object = receipt.graph
+        if not matches_typeddict(raw_graph, Graph):
             raise TargetError("BEAD_GROUPS_POUR_FAILED", f"attach of {target['id']}: successful receipt has no graph")
-        graph = payload["graph"]
+        graph: Graph = raw_graph
         wanted = {(self.endpoint(graph, r["from"]), self.endpoint(graph, r["to"]), r["type"]) for r in relations}
         return {"ids": graph["ids"], "nodes": graph["nodes"], "missing": missing, "graph": graph,
                 "edges": [e for e in graph["edges"] if (e["from"], e["to"], e["type"]) in wanted]}

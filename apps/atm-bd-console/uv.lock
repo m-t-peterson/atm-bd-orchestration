@@ -13,13 +13,14 @@ wheels = [
 
 [[package]]
 name = "atm-bd"
-version = "0.20.2"
+version = "0.21.0"
 source = { editable = "." }
 dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "rich" },
     { name = "sc-compose" },
+    { name = "sc-composer-beads" },
     { name = "sc-observability" },
     { name = "sc-sha" },
     { name = "textual" },
@@ -48,7 +49,8 @@ requires-dist = [
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "rich", specifier = ">=15.0.0,<16" },
-    { name = "sc-compose", specifier = ">=1.8.0,<2" },
+    { name = "sc-compose", specifier = ">=1.9.0" },
+    { name = "sc-composer-beads", specifier = ">=1.9.0" },
     { name = "sc-observability", specifier = ">=1.5.0,<2" },
     { name = "sc-sha", specifier = ">=1.7.0,<2" },
     { name = "textual", specifier = ">=8.2.8,<9" },
@@ -515,6 +517,20 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/58/b5/a3f886dce2e46a1e94ac1e6866947835c8627c8a6a0cd19d727304a893eb/sc_compose-1.9.0-cp39-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:0352cefc250d9cdc8a1d7572072fadfd11cfcfeb3f3d59b395741dae874c7ed5", size = 1886059, upload-time = "2026-11-17T09:14:10.52Z" },
     { url = "https://files.pythonhosted.org/packages/0e/a4/75e90c7cbe3aa68d9e52343a885586b96473706f071aa4de866f25d4ebb4/sc_compose-1.9.0-cp39-abi3-win_amd64.whl", hash = "sha256:2d3fa6529eaf01e3b15a8f51ffccb13a9a82a834c19a7bb3043f297adf3ff276", size = 1761748, upload-time = "2026-11-17T09:14:11.857Z" },
     { url = "https://files.pythonhosted.org/packages/3b/6f/45501510a81a30262e57e588aecf154e89688e7bd41544008ea3fab9d175/sc_compose-1.9.0-cp39-abi3-win_arm64.whl", hash = "sha256:393b70a8c191730bf706fd4e1c85ea4d3aaf933ad6caf827c6af9a58acf89f08", size = 1649748, upload-time = "2026-11-17T09:14:13.046Z" },
+]
+
+[[package]]
+name = "sc-composer-beads"
+version = "1.9.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/4c/b9/2462ae30e0e2a65686ebc9a98dc9cdbf4653b6216b1980fe36ba0b264296/sc_composer_beads-1.9.0.tar.gz", hash = "sha256:96a6b97f0a8828379732649f4a7ebff35bae1c851e210b1bd61eb854427b9792", size = 524545, upload-time = "2026-11-17T09:14:30.276Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/af/0c/09269793a30ef60c716dfc737b756ee0c4a873cd59b1512d9c079fba5d43/sc_composer_beads-1.9.0-cp39-abi3-macosx_10_12_x86_64.whl", hash = "sha256:9490ad395b2d82d201682d1915a274e066f205d7139221f8be7315473006106a", size = 1993429, upload-time = "2026-11-17T09:14:14.416Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/a4/d7b6ebab365fd5646efa7dc14a158dee2ee8f439289b6c45ef7056f81dd2/sc_composer_beads-1.9.0-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:3fb00aa86bd9ae87298255397f9d903d5b8d8c89021507960352dfa14070864b", size = 1883249, upload-time = "2026-11-17T09:14:15.678Z" },
+    { url = "https://files.pythonhosted.org/packages/03/eb/f15a35e0e45d4e930af2c7b6c6e05dee12d2dcd6a950e1616014e41ced76/sc_composer_beads-1.9.0-cp39-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:86ef36bd8f31cdfecd451537256688bc6bb788ba27cf4da9c66b685fff05585e", size = 1746172, upload-time = "2026-11-17T09:14:17.036Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/cb/965249b441ac3856f6cb873e426a41366dc73a05ccfe3306b0d85d5e6b3e/sc_composer_beads-1.9.0-cp39-abi3-manylinux_2_39_x86_64.whl", hash = "sha256:3fec4d855f39d46b1e56b9c167d897295ac1a83b8361dff1e671f55cd356b1b5", size = 1894588, upload-time = "2026-11-17T09:14:18.641Z" },
+    { url = "https://files.pythonhosted.org/packages/63/10/5c0452b642c64bc2615b59857ecacc1cbed237088da0f0d6a321af664699/sc_composer_beads-1.9.0-cp39-abi3-win_amd64.whl", hash = "sha256:0222163613baa1cf3becc13be30f5e2a2d280ca0539b004e1a59c3255345e288", size = 1766290, upload-time = "2026-11-17T09:14:19.907Z" },
+    { url = "https://files.pythonhosted.org/packages/5c/af/8bcfafcdedc8d9deb5a794b9d6226fecaa2df5798acf3029a54a1f49bc6c/sc_composer_beads-1.9.0-cp39-abi3-win_arm64.whl", hash = "sha256:cc23bbd3be56e67ae8f3e1b4d43eba9a0cc5932604c132ee12a5fc47310fc44a", size = 1645093, upload-time = "2026-11-17T09:14:21.214Z" },
 ]
 
 [[package]]

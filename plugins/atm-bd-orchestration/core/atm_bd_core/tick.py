@@ -51,7 +51,7 @@ def default_ports(phase: str, identity: str) -> Ports | Refusal:
 
 
 def tick(profile_path: Path, phase: str, primary: Path, *, ports: Ports | None = None, now: int | None = None,
-         dry_run: bool = False, collector: Collector = collect) -> TickResult | Refusal:
+         dry_run: bool = False, collector: Collector = collect, tool_identity: str = "atm-bd@tool") -> TickResult | Refusal:
     """One tick. Refuses before any read when the profile, policy, cron script or phase file does not load."""
     loaded = load_profile(profile_path)
     if isinstance(loaded, Refusal):
@@ -102,7 +102,7 @@ def tick(profile_path: Path, phase: str, primary: Path, *, ports: Ports | None =
             command = selected_provider.get("create")
             provider_create = command if isinstance(command, str) and command else None
     executor = Executor(resolved.runner, state_dir, loaded.root, phase_file.lead, policy.notify_template,
-                        provider_create)
+                        provider_create, tool_identity)
     outcomes = executor.run(decision, decided, reported, ledger, dry_run, facts_complete=not facts.errors)
     delivered = {action_key(o.action) for o in outcomes if o.kind.name == "SENT"}
     for item in escalations:

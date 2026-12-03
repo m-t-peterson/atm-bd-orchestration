@@ -6,6 +6,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -125,6 +126,20 @@ def test_rebased_fixture_layer_updates_qa_vars_and_sanity_close_context(tmp_path
                          if message["type"] == "dev-sanity-task")
     assert close_context["base"] == new_base
     assert close_context["commit"] == rebased_head
+
+
+def test_relative_worktree_resolves_against_primary_checkout_not_linked_repo(tmp_path: Path, monkeypatch, capsys) -> None:
+    primary, linked = tmp_path / "primary", tmp_path / "wts" / "integrate"
+    linked.mkdir(parents=True)
+    common_dir = subprocess.CompletedProcess([], 0, f"{primary / '.git'}\n", "")
+    monkeypatch.setattr(close_vars_cli.subprocess, "run", lambda argv, **_: common_dir)
+    monkeypatch.setattr(close_vars_cli, "read", lambda repo, bead, fallback, **_: FIX)
+    out = tmp_path / "vars.json"
+    assert close_vars_cli.main([FIX["id"], "--out", str(out), "--repo", str(linked)]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "CLOSE_VARS.WORKTREE_MISSING"
+    (primary / "wt/fix/d-1-f1").mkdir(parents=True)
+    assert close_vars_cli.main([FIX["id"], "--out", str(out), "--repo", str(linked)]) == 0
+    assert json.loads(out.read_text())["worktree_path"] == str((primary / "wt/fix/d-1-f1").resolve())
 
 
 class CloseVarsTests(unittest.TestCase):

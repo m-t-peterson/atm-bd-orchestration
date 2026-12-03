@@ -33,7 +33,6 @@
     "plugins/atm-bd-orchestration/skills/sprint-report/scripts"
   ],
   "exclude": [
-    "plugins/atm-bd-orchestration/skills/atm-bd-lite/scripts",
-    "plugins/atm-bd-orchestration/tests/lite"
+    "plugins/atm-bd-orchestration/core/tests/fixtures/lite-profile/scripts"
   ]
 }

@@ -316,13 +316,25 @@ def test_change_report_without_a_known_lead_says_lead(tmp_path):
 
 
 def _intercept_atm(monkeypatch, fake: FakeAtm) -> FakeAtm:
-    """Answer only atm roster calls; tool checks, sc-compose and git still run for real."""
-    real = subprocess.run
+    """Answer the atm roster calls through `fake`, and every other command the installer runs with a controlled result.
+
+    Tool `--version` probes report each declared floor, the script-runtime probe reports the sc-compose floor, and
+    `git remote get-url origin` reports the origin make_repo set; any other command fails the test.
+    """
+    floors = dict(install.declared_tool_requirements())
+    floors["sc-compose"] = install.sc_compose_range()
 
     def run(argv, *args, **kwargs):
+        argv = list(argv)
         if argv[:1] == ["atm"] and argv[1] in ("members", "teams"):
             return fake(argv, **kwargs)
-        return real(argv, *args, **kwargs)
+        if argv[1:] == ["--version"] and argv[0] in floors:
+            return subprocess.CompletedProcess(argv, 0, f"{argv[0]} {floors[argv[0]]}\n", "")
+        if argv[:3] == ["uv", "run", "--script"]:
+            return subprocess.CompletedProcess(argv, 0, f"{floors['sc-compose']}\n", "")
+        if argv[:1] == ["git"] and argv[3:] == ["remote", "get-url", "origin"]:
+            return subprocess.CompletedProcess(argv, 0, "git@github.com:owner/my-repo.git\n", "")
+        raise AssertionError(f"unexpected command {argv}")
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(installer_execution, "provision_tool_identity", lambda _root: True)
@@ -427,7 +439,7 @@ def test_config_template_declares_exactly_the_spec_variables_and_sanity_default(
 
 def test_versions_agree():
     version = install.package_version(PKG)
-    assert version == "0.20.2"
+    assert version == "0.21.0"
     assert json.loads((PKG / ".claude-plugin/plugin.json").read_text())["version"] == version
     assert f"## [{version}]" in (PKG / "CHANGELOG.md").read_text()
 
@@ -452,16 +464,15 @@ def shim_sc_compose(bin_dir: Path, cli: str, wheel: str, python_version: str = "
 
 
 @pytest.mark.parametrize("cli, wheel, refusal", [
-    ("1.8.0", "1.8.0", None),
-    ("1.8.1", "1.8.1", None),
+    ("1.9.0", "1.9.0", None),
     ("1.12.0", "1.12.0", None),
-    ("1.6.1", "1.6.1", "sc-compose CLI is sc-compose 1.6.1, the package needs >= 1.8.0, < 2"),
-    ("1.7.0", "1.7.0", "sc-compose CLI is sc-compose 1.7.0, the package needs >= 1.8.0, < 2"),
-    ("2.0.0", "2.0.0", "sc-compose CLI is sc-compose 2.0.0, the package needs >= 1.8.0, < 2"),
-    ("1.8.0", "1.6.1", "the script runtime has the sc-compose wheel 1.6.1, the package needs >= 1.8.0, < 2"),
-    ("1.8.1", "1.8.0", "the sc-compose CLI is 1.8.1 and the script runtime's wheel is 1.8.0; they must be the same version"),
+    ("2.0.0", "2.0.0", None),
+    ("1.8.0", "1.8.0", "sc-compose CLI is sc-compose 1.8.0, the package needs >= 1.9.0"),
+    ("1.9.0", "1.8.0", "the script runtime has the sc-compose wheel 1.8.0, the package needs >= 1.9.0"),
+    ("1.9.1", "1.9.0", None),
+    ("1.9.0", "1.10.0", None),
 ])
-def test_check_tools_accepts_one_sc_compose_version_in_the_range(tmp_path, monkeypatch, cli, wheel, refusal):
+def test_check_tools_accepts_each_sc_compose_at_or_above_the_floor(tmp_path, monkeypatch, cli, wheel, refusal):
     import importlib.metadata
     monkeypatch.setattr(importlib.metadata, "version", lambda _: wheel)
     shim_sc_compose(tmp_path / "bin", cli, wheel)
@@ -475,16 +486,16 @@ def test_check_tools_accepts_one_sc_compose_version_in_the_range(tmp_path, monke
     assert "brew upgrade randlee/tap/sc-compose" in str(caught.value)
 
 
-def test_install_refuses_installer_interpreter_mismatch_before_writes(tmp_path, monkeypatch):
+def test_install_refuses_installer_interpreter_below_floor_before_writes(tmp_path, monkeypatch):
     import importlib.metadata
     bin_dir = tmp_path / "bin"
-    shim_sc_compose(bin_dir, "1.8.0", "1.8.0")
+    shim_sc_compose(bin_dir, "1.9.0", "1.9.0")
     monkeypatch.setenv("PATH", str(bin_dir))
-    monkeypatch.setattr(importlib.metadata, "version", lambda _: "1.8.1")
+    monkeypatch.setattr(importlib.metadata, "version", lambda _: "1.8.0")
     destination = tmp_path / "repo" / ".claude"
     result = install.prepare(str(PKG), str(destination), {})
     assert not destination.exists()
-    assert "installer interpreter wheel is 1.8.1" in str(result)
+    assert "installer interpreter wheel is sc-compose 1.8.0, the package needs >= 1.9.0" in str(result)
     assert "upgrade the app or host" in str(result)
 
 
@@ -494,7 +505,7 @@ def test_install_refuses_installer_interpreter_mismatch_before_writes(tmp_path, 
 ])
 def test_check_tools_requires_current_console(tmp_path, monkeypatch, tool, reported, expected):
     bin_dir = tmp_path / "bin"
-    shim_sc_compose(bin_dir, "1.8.0", "1.8.0")
+    shim_sc_compose(bin_dir, "1.9.0", "1.9.0")
     path = bin_dir / tool
     if reported is None:
         path.unlink()
@@ -514,7 +525,7 @@ def test_check_tools_requires_current_console(tmp_path, monkeypatch, tool, repor
 def test_prepare_refuses_missing_declared_tool_before_writing(tmp_path, monkeypatch, tool, expected):
     repo = make_repo(tmp_path)
     bin_dir = tmp_path / "bin"
-    shim_sc_compose(bin_dir, "1.8.0", "1.8.0")
+    shim_sc_compose(bin_dir, "1.9.0", "1.9.0")
     (bin_dir / tool).unlink()
     monkeypatch.setenv("PATH", str(bin_dir))
 
@@ -526,7 +537,7 @@ def test_prepare_refuses_missing_declared_tool_before_writing(tmp_path, monkeypa
 
 def test_check_tools_refuses_a_declared_tool_below_its_manifest_floor(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
-    shim_sc_compose(bin_dir, "1.8.0", "1.8.0")
+    shim_sc_compose(bin_dir, "1.9.0", "1.9.0")
     (bin_dir / "git").write_text("#!/bin/sh\necho 'git version 2.26.0'\n")
     (bin_dir / "git").chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir))
@@ -539,7 +550,7 @@ def test_check_tools_refuses_an_atm_without_hook_and_cron(tmp_path, monkeypatch)
     # atm prerelease 1.6.3 is the first with `atm hook` and `atm cron`, which the phase setup and the sanity
     # close hook run; 1.6.2 has neither.
     bin_dir = tmp_path / "bin"
-    shim_sc_compose(bin_dir, "1.8.0", "1.8.0")
+    shim_sc_compose(bin_dir, "1.9.0", "1.9.0")
     (bin_dir / "atm").write_text("#!/bin/sh\necho 'atm 1.6.2'\n")
     (bin_dir / "atm").chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir))
@@ -550,9 +561,9 @@ def test_check_tools_refuses_an_atm_without_hook_and_cron(tmp_path, monkeypatch)
 
 def test_check_tools_ignores_the_python3_on_path(tmp_path, monkeypatch):
     import importlib.metadata
-    monkeypatch.setattr(importlib.metadata, "version", lambda _: "1.8.0")
+    monkeypatch.setattr(importlib.metadata, "version", lambda _: "1.9.0")
     bin_dir = tmp_path / "bin"
-    shim_sc_compose(bin_dir, "1.8.0", "1.8.0", python_version="3.14.7")
+    shim_sc_compose(bin_dir, "1.9.0", "1.9.0", python_version="3.14.7")
     monkeypatch.setenv("PATH", str(bin_dir))
 
     install.check_tools()
@@ -563,9 +574,9 @@ def test_check_tools_accepts_python_313_when_installer_wheel_imports(tmp_path, m
     import importlib.metadata
     import types
 
-    shim_sc_compose(tmp_path / "bin", "1.8.0", "1.8.0")
+    shim_sc_compose(tmp_path / "bin", "1.9.0", "1.9.0")
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
-    monkeypatch.setattr(importlib.metadata, "version", lambda _: "1.8.0")
+    monkeypatch.setattr(importlib.metadata, "version", lambda _: "1.9.0")
     original_import = builtins.__import__
 
     def import_with_sc_compose(name, *args, **kwargs):
@@ -579,7 +590,7 @@ def test_check_tools_accepts_python_313_when_installer_wheel_imports(tmp_path, m
 def test_check_tools_names_reinstall_for_missing_installer_wheel(tmp_path, monkeypatch):
     import builtins
     import importlib.metadata
-    shim_sc_compose(tmp_path / "bin", "1.8.0", "1.8.0")
+    shim_sc_compose(tmp_path / "bin", "1.9.0", "1.9.0")
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
     monkeypatch.setattr(importlib.metadata, "version", lambda _: (_ for _ in ()).throw(importlib.metadata.PackageNotFoundError("sc-compose")))
     original_import = builtins.__import__
@@ -598,7 +609,7 @@ def test_check_tools_names_reinstall_for_missing_installer_wheel(tmp_path, monke
 
 def test_check_tools_requires_uv_for_the_script_runtime(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
-    shim_sc_compose(bin_dir, "1.8.0", "1.8.0")
+    shim_sc_compose(bin_dir, "1.9.0", "1.9.0")
     (bin_dir / "uv").unlink()
     monkeypatch.setenv("PATH", str(bin_dir))
 
@@ -608,7 +619,7 @@ def test_check_tools_requires_uv_for_the_script_runtime(tmp_path, monkeypatch):
 
 def test_check_tools_reports_a_script_runtime_that_cannot_resolve(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
-    shim_sc_compose(bin_dir, "1.8.0", "1.8.0")
+    shim_sc_compose(bin_dir, "1.9.0", "1.9.0")
     (bin_dir / "uv").write_text("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'uv 0.12.5'; else "
                                 "echo 'error: No interpreter found for Python >=3.11' >&2; exit 2; fi\n")
     monkeypatch.setenv("PATH", str(bin_dir))
@@ -617,8 +628,8 @@ def test_check_tools_reports_a_script_runtime_that_cannot_resolve(tmp_path, monk
         install.check_tools()
 
 
-def test_the_manifest_requires_sc_compose_from_1_7_0_below_2():
-    assert install.sc_compose_range() == ("1.8.0", 2)
+def test_the_manifest_requires_sc_compose_from_1_9_0():
+    assert install.sc_compose_range() == "1.9.0"
 
 
 def test_manifest_declares_every_installer_verified_cli():
@@ -944,7 +955,7 @@ def test_fresh_install(tmp_path, capsys):
     assert config["reviewers_round1"] == ["req-qa", "arch-qa"]
     # the install record: version and the sha256 of every file written
     record = lock(repo)
-    assert record["package"] == "atm-bd-orchestration" and record["version"] == "0.20.2"
+    assert record["package"] == "atm-bd-orchestration" and record["version"] == "0.21.0"
     expected = {f".claude/{rel}" for rel in artifacts["skills"] + artifacts["agents"]} | {install.CONFIG_OUT}
     assert set(record["files"]) == expected
     assert all(sha((repo / k).read_bytes()) == v for k, v in record["files"].items())
@@ -1263,7 +1274,7 @@ def test_migration_owns_shipped_and_legacy_bytes_and_fails_on_others(tmp_path, p
     assert rc == 0, err
     assert (repo / ".claude" / script).read_bytes() == (PKG / script).read_bytes()
     assert not (repo / ".claude" / dropped).exists()
-    assert lock(repo)["version"] == "0.20.2"
+    assert lock(repo)["version"] == "0.21.0"
 
 
 def _git_has(rev: str) -> bool:
@@ -1390,9 +1401,9 @@ def test_python_boundary_accepts_supported_interpreters(version):
 
 def test_prepare_does_not_refuse_on_the_host_python3(tmp_path, monkeypatch):
     import importlib.metadata
-    monkeypatch.setattr(importlib.metadata, "version", lambda _: "1.8.0")
+    monkeypatch.setattr(importlib.metadata, "version", lambda _: "1.9.0")
     bin_dir = tmp_path / "bin"
-    shim_sc_compose(bin_dir, "1.8.0", "1.8.0", python_version="3.14.0")
+    shim_sc_compose(bin_dir, "1.9.0", "1.9.0", python_version="3.14.0")
     monkeypatch.setenv("PATH", str(bin_dir))
     destination = tmp_path / ".claude"
     result = install.prepare(str(PKG), str(destination), {})
@@ -1406,3 +1417,81 @@ def test_prepare_refuses_installer_below_python_floor(tmp_path, monkeypatch):
     assert "UNSUPPORTED_PYTHON: installer interpreter" in result["message"]
     assert "uv tool install --upgrade atm-bd" in result["message"]
     assert not destination.exists()
+
+
+LITE_FILES = ["SKILL.md", "hooks/task-close.md", "scripts/atm-bd-task-hook.py"]
+
+
+def _lite_install(repo: Path, version: str) -> list[str]:
+    """An atm-bd-lite copy as an older package left it: on disk and recorded in the lock."""
+    record = lock(repo)
+    keys = []
+    for rel in LITE_FILES:
+        key = f".claude/skills/atm-bd-lite/{rel}"
+        data = f"---\nname: atm-bd-lite\nversion: {version}\n---\n".encode() if rel == "SKILL.md" else b"x\n"
+        (repo / key).parent.mkdir(parents=True, exist_ok=True)
+        (repo / key).write_bytes(data)
+        record["files"][key] = sha(data)
+        keys.append(key)
+    (repo / install.LOCK_OUT).write_text(json.dumps(record))
+    return keys
+
+
+@needs_sc_compose
+def test_an_unchanged_lite_copy_this_package_distributed_is_removed(tmp_path, monkeypatch, capsys):
+    repo = make_repo(tmp_path)
+    _intercept_atm(monkeypatch, FakeAtm({"my-team": _roster("my-lead")}))
+    assert run(repo, *QA)[0] == 0
+    keys = _lite_install(repo, "0.21.0")
+    capsys.readouterr()
+    assert install.main(["--dest", str(repo / ".claude")]) == 0
+    assert (f"atm-bd-lite 0.21.0 removed from {repo / '.claude/skills/atm-bd-lite/'}: 3 stale file(s); "
+            "atm-bd-lite now ships with atm-bd") in capsys.readouterr().out
+    assert not (repo / ".claude/skills/atm-bd-lite").exists()
+    assert not set(keys) & set(lock(repo)["files"])
+
+
+@needs_sc_compose
+def test_a_modified_lite_file_fails_the_install_untouched_and_is_backed_up_with_overwrite(tmp_path, monkeypatch, capsys):
+    repo = make_repo(tmp_path)
+    _intercept_atm(monkeypatch, FakeAtm({"my-team": _roster("my-lead")}))
+    assert run(repo, *QA)[0] == 0
+    keys = _lite_install(repo, "0.21.0")
+    (repo / keys[2]).write_text("local edit\n")
+    before = snapshot(repo)
+    rc, err = run(repo, capsys=capsys)
+    assert rc == 1 and f"{keys[2]} was modified" in err and "no longer ships it" in err
+    assert snapshot(repo) == before   # a failed plan writes and removes nothing
+    rc, err = run(repo, "--overwrite", capsys=capsys)
+    assert rc == 0, err
+    [backup] = [p for p in (repo / ".backup").iterdir() if p.name != ".gitignore"]
+    assert (backup / keys[2]).read_text() == "local edit\n"
+    assert not (repo / ".claude/skills/atm-bd-lite").exists()
+
+
+@needs_sc_compose
+def test_a_failed_preflight_leaves_a_stale_lite_copy_in_place(tmp_path, monkeypatch, capsys):
+    repo = make_repo(tmp_path)
+    _intercept_atm(monkeypatch, FakeAtm({"my-team": _roster("my-lead")}))
+    assert run(repo, *QA)[0] == 0
+    _lite_install(repo, "0.21.0")
+    (repo / ".claude/skills/atm-beads/SKILL.md").write_text("local edit\n")
+    before = snapshot(repo)
+    rc, err = run(repo, capsys=capsys)
+    assert rc == 1 and ".claude/skills/atm-beads/SKILL.md was modified" in err
+    assert snapshot(repo) == before
+
+
+@needs_sc_compose
+def test_a_newer_lite_copy_belongs_to_atm_bd_and_is_kept(tmp_path, monkeypatch, capsys):
+    repo = make_repo(tmp_path)
+    _intercept_atm(monkeypatch, FakeAtm({"my-team": _roster("my-lead")}))
+    assert run(repo, *QA)[0] == 0
+    keys = _lite_install(repo, "0.22.0")
+    (repo / keys[2]).write_text("atm-bd's own bytes\n")
+    before = {k: (repo / k).read_bytes() for k in keys}
+    capsys.readouterr()
+    assert install.main(["--dest", str(repo / ".claude")]) == 0
+    assert (f"atm-bd-lite 0.22.0 kept at {repo / '.claude/skills/atm-bd-lite/'}: "
+            "not a copy this package distributed (atm-bd owns it)") in capsys.readouterr().out
+    assert {k: (repo / k).read_bytes() for k in keys} == before

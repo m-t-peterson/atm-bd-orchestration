@@ -6,12 +6,29 @@ they invoked before passing them to report and graph logic.
 """
 from __future__ import annotations
 
-import json
 import inspect
+import json
 import sys
 from collections.abc import Mapping
 from types import UnionType
-from typing import Any, ForwardRef, Literal, NotRequired, Required, TypeAlias, TypeGuard, TypedDict, TypeVar, Union, cast, get_args, get_origin, get_type_hints, is_typeddict
+from typing import (
+    Any,
+    ForwardRef,
+    Literal,
+    NotRequired,
+    Required,
+    TypeAlias,
+    TypedDict,
+    TypeGuard,
+    TypeVar,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
+
+from typing_extensions import is_typeddict
 
 JsonValue: TypeAlias = None | bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"]
 JsonObject: TypeAlias = dict[str, JsonValue]
@@ -170,7 +187,7 @@ def _matches_annotation(value: object, annotation: object) -> bool:
             _matches_annotation(key, args[0]) and _matches_annotation(item, args[1])
             for key, item in cast(Mapping[object, object], value).items()
         )
-    if isinstance(annotation, type) and is_typeddict(annotation):
+    if is_typeddict(annotation):
         return _matches_typeddict(value, cast(type[Any], annotation))
     return type(value) is annotation if annotation is int or annotation is bool or annotation is float else (
         isinstance(value, annotation) if isinstance(annotation, type) else False

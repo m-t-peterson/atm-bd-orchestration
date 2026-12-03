@@ -7,6 +7,7 @@ from pathlib import Path
 
 from atm_bd_types import Refusal, Status
 
+from atm_bd_core import OutcomeKind
 from atm_bd_core.profile import load_profile
 from atm_bd_core.store import CacheStore, PhaseFilesCli
 from atm_bd_core.tick import phase_paths, tick
@@ -22,8 +23,10 @@ def handle(envelope: dict) -> dict:
     profile, primary = Path(args[0]), Path(args[1])
     if hook == "cron.tick":
         result = tick(profile, phase, primary)
-        return ({"result": "refused", "message": repr(result)} if isinstance(result, Refusal)
-                else {"result": "pass-through"})
+        if isinstance(result, Refusal):
+            return {"result": "refused", "message": repr(result)}
+        failed = [repr(o.failure) for o in result.outcomes if o.kind == OutcomeKind.FAILED]
+        return {"result": "refused", "message": "; ".join(failed)} if failed else {"result": "pass-through"}
     if hook != "cron.stop":
         raise ValueError(f"unsupported hook {hook}")
     loaded = load_profile(profile)

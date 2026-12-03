@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import stat
 from pathlib import Path
 from typing import Dict, Optional, Tuple, TYPE_CHECKING, TypeAlias
@@ -78,6 +79,23 @@ def desired_files(pkg_dir: Path, target_prefix: str, *, codex: bool, render_valu
             out[target_prefix + rel] = (data, bool(src.stat().st_mode & stat.S_IXUSR), rel)
     out[CONFIG_OUT] = (config_bytes, False, CONFIG_TEMPLATE)
     return out
+
+
+# atm-bd-lite moved to randlee/atm-bd; packages up to 0.21.0 installed it under <harness>/skills/ and recorded it in the lock.
+LITE_LAST_DISTRIBUTED = (0, 21, 0)
+
+
+def lite_copy_version(harness: Path) -> Optional[Tuple[str, bool]]:
+    """(shown version, whether this package distributed it) for an atm-bd-lite copy, or None without one.
+
+    A copy at <= 0.21.0 is removed through the lock like any file no longer shipped; a higher version is atm-bd's."""
+    marker = harness / "skills" / "atm-bd-lite" / "SKILL.md"
+    if not marker.is_file():
+        return None
+    found = re.search(r"^version:\s*([0-9]+)\.([0-9]+)\.([0-9]+)\s*$", marker.read_text(encoding="utf-8"), re.MULTILINE)
+    version = tuple(int(part) for part in found.groups()) if found else None
+    shown = ".".join(map(str, version)) if version else "without a version"
+    return shown, version is not None and version <= LITE_LAST_DISTRIBUTED
 
 
 def plan_install(pkg_dir: Path, dest: Path, overrides: Config, *, codex: bool,
@@ -163,6 +181,10 @@ def plan_install(pkg_dir: Path, dest: Path, overrides: Config, *, codex: bool,
     for key, pkg_rel in RETIRED_REPO_FILES.items():
         if pkg_rel in legacy and key not in stale:
             stale[key] = None
+    lite = lite_copy_version(repo_root / target_prefix)
+    lite_dir = f"{target_prefix}skills/atm-bd-lite/"
+    if lite is not None and not lite[1]:
+        stale = {k: v for k, v in stale.items() if not k.startswith(lite_dir)}
     for key, recorded in sorted(stale.items()):
         path = repo_root / key
         if not path.is_file():
@@ -179,6 +201,12 @@ def plan_install(pkg_dir: Path, dest: Path, overrides: Config, *, codex: bool,
                                      f"ships it; move it out of the way and rerun{OVERWRITE_HINT}")
         elif digest in legacy.get(RETIRED_REPO_FILES.get(key, key[len(target_prefix):]), set()):
             plan.removals.append(key)
+
+    if lite is not None:
+        skill = repo_root / lite_dir
+        plan.lite_line = (f"atm-bd-lite {lite[0]} removed from {skill}: "
+                          f"{sum(k.startswith(lite_dir) for k in plan.removals)} stale file(s); atm-bd-lite now ships with atm-bd"
+                          if lite[1] else f"atm-bd-lite {lite[0]} kept at {skill}: not a copy this package distributed (atm-bd owns it)")
 
     try:
         role_values = {role: config[var] for var, role in ROLE_KEYS.items()}

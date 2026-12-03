@@ -22,9 +22,8 @@ def _config_source_stub(monkeypatch):
     from atm_bd_console.types import Config
 
     def load(root, phase, **options):
-        interval = options["interval_s"]
-        return Ok(Config(phase, "lead", "atm-dev", options["github"] or "off", interval or 60,
-                         options["dry_run"], options["no_fetch"], str(root),
+        return Ok(Config(phase, "lead", "atm-dev", options["github"] or "off", options.get("interval_s") or 60,
+                         options.get("dry_run", False), options.get("no_fetch", False), str(root),
                          str(Path(root) / ".atm-bd/atm-bd" / f"atm-phase-{phase}")))
 
     monkeypatch.setattr(cli.config_source, "load_config", load)
@@ -147,10 +146,10 @@ def test_lite_tick_snapshot_and_dry_step(tmp_path, monkeypatch, capsys):
     original = tick_module.tick
     loads_per_tick = []
 
-    def controlled(path, phase, primary, *, dry_run):
+    def controlled(path, phase, primary, *, dry_run, tool_identity):
         calls.append(dry_run)
         before = len(profile_loads)
-        result = original(path, phase, primary, dry_run=dry_run, ports=Ports(Runner(), object()), now=123,
+        result = original(path, phase, primary, dry_run=dry_run, tool_identity=tool_identity, ports=Ports(Runner(), object()), now=123,
                           collector=collector)
         loads_per_tick.append(len(profile_loads) - before)
         return result
@@ -278,8 +277,8 @@ def test_cron_dry_run_never_sends_and_live_tick_sends_only_decided_action(tmp_pa
     def collector(phase, phase_file, ports, now, state_dir):
         return PhaseFacts(phase, now, phase_file, [], [], [], [], [], [], [], None, None, [], [])
     original = tick_module.tick
-    def controlled(path, phase, primary, *, dry_run):
-        return original(path, phase, primary, dry_run=dry_run, ports=Ports(Runner(), object()), now=123, collector=collector)
+    def controlled(path, phase, primary, *, dry_run, tool_identity):
+        return original(path, phase, primary, dry_run=dry_run, tool_identity=tool_identity, ports=Ports(Runner(), object()), now=123, collector=collector)
     monkeypatch.setattr(tick_module, "tick", controlled)
     selected = monitor.route(tmp_path, monitor.MonitorArgs("queues", phase="zz"), lambda _: 0, lambda *args: None).monitor
     assert isinstance(selected, monitor.PolicyMonitor)
@@ -296,8 +295,8 @@ def test_cron_dry_run_never_sends_and_live_tick_sends_only_decided_action(tmp_pa
     assert selected.cron(monitor.MonitorArgs("cron", phase="zz", md_table=True)) == monitor.Exit.OK
     assert calls == [] and "| sprint |" in capsys.readouterr().out
     assert selected.cron(monitor.MonitorArgs("cron", phase="zz")) == monitor.Exit.OK
-    assert calls == [(["env", "ATM_IDENTITY=lead", "atm", "send", "lead@test-team", "--as", "atm-bd", "--team",
-                       "tool", "--stdin"], "[q] hello")]
+    assert calls == [(["env", "ATM_IDENTITY=atm-bd", "ATM_TEAM=tool", "atm", "send", "lead@test-team", "--stdin"],
+                      "[q] hello")]
     assert json.loads(capsys.readouterr().out)["outcome"] == "SENT"
 
 
@@ -321,8 +320,8 @@ def test_policy_show_reads_its_configured_root_snapshot(tmp_path, monkeypatch, c
     def collector(phase, phase_file, ports, now, state_dir):
         return PhaseFacts(phase, now, phase_file, [], [], [], [], [], [], [], None, None, [], [])
     original = tick_module.tick
-    def controlled(path, phase, primary, *, dry_run):
-        return original(path, phase, primary, dry_run=dry_run, ports=Ports(Runner(), object()), now=123, collector=collector)
+    def controlled(path, phase, primary, *, dry_run, tool_identity):
+        return original(path, phase, primary, dry_run=dry_run, tool_identity=tool_identity, ports=Ports(Runner(), object()), now=123, collector=collector)
     monkeypatch.setattr(tick_module, "tick", controlled)
     monkeypatch.setattr(cli.config_source, "repo_root", lambda: tmp_path)
     monkeypatch.setattr(cli, "now", lambda: datetime.fromtimestamp(124, UTC))
@@ -342,8 +341,8 @@ def test_queue_reports_incomplete_facts(tmp_path, monkeypatch, capsys):
         error = CollectError(FactKind.BEADS, [], "offline", "restore cache")
         return PhaseFacts(phase, now, phase_file, [], [], [], [], [], None, None, None, None, [], [error])
     original = tick_module.tick
-    def controlled(path, phase, primary, *, dry_run):
-        return original(path, phase, primary, dry_run=dry_run, ports=Ports(Runner(), object()), now=123, collector=collector)
+    def controlled(path, phase, primary, *, dry_run, tool_identity):
+        return original(path, phase, primary, dry_run=dry_run, tool_identity=tool_identity, ports=Ports(Runner(), object()), now=123, collector=collector)
     monkeypatch.setattr(tick_module, "tick", controlled)
     selected = monitor.route(tmp_path, monitor.MonitorArgs("queues", phase="zz"), lambda _: 0, lambda *args: None).monitor
     assert isinstance(selected, monitor.PolicyMonitor)

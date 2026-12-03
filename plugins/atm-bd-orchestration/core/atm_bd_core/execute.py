@@ -107,7 +107,9 @@ def dedupe(actions: list[Action], reported_keys: list[str] | None, ledger: Ledge
 
 @dataclass(frozen=True)
 class Executor:
-    """Runs decided actions through the CommandRunner. `lead` receives Reports; paths resolve under `root`."""
+    """Runs decided actions through the CommandRunner. `lead` receives Reports; paths resolve under `root`.
+
+    Assigns run as the phase lead (`--as <lead>`); sends run as `tool_identity` (member@team) via the environment."""
 
     runner: CommandRunner
     state_dir: Path
@@ -115,6 +117,7 @@ class Executor:
     lead: str
     notify_template: str
     provider_create: str | None = None
+    tool_identity: str = "atm-bd@tool"
 
     def argv(self, action: Action) -> tuple[list[str], str]:
         if isinstance(action, Assign):
@@ -125,21 +128,27 @@ class Executor:
             if (review := action.vars.review) is not None:
                 variables.update(repo=review.repo, pr_number=review.pr_number, branch=review.branch,
                                  commit=review.commit)
-            return (["atm", "task", "assign", action.to, "--as", self.lead, "--task-id", action.bead_id,
+            return (["atm", "task", "assign", self.recipient(action.to), "--as", self.lead, "--task-id", action.bead_id,
                      "--template", str((self.root / action.template).resolve()), "--vars", "-"],
                     json.dumps(variables))
         if isinstance(action, Report):
             bead = f" ({action.bead_id})" if action.bead_id else ""
-            return ["atm", "send", self.recipient(self.lead), "--as", "atm-bd", "--team", "tool", "--stdin"], \
+            return ["atm", "send", self.recipient(self.lead), "--stdin"], \
                 f"[{action.queue}]{bead} {action.text}"
         if isinstance(action, Notify):
             if self.notify_template:
-                return (["atm", "send", self.recipient(action.to), "--as", "atm-bd", "--team", "tool", "--template",
+                return (["atm", "send", self.recipient(action.to), "--template",
                          str((self.root / self.notify_template).resolve()), "--vars", "-"],
                         json.dumps({"keys": list(action.keys)}))
-            return ["atm", "send", self.recipient(action.to), "--as", "atm-bd", "--team", "tool", "--stdin"], \
+            return ["atm", "send", self.recipient(action.to), "--stdin"], \
                 "\n".join(action.keys)
         raise TypeError(f"not an Assign, Report or Notify: {action!r}")
+
+    def identity(self, action: Action) -> list[str]:
+        if isinstance(action, Assign):
+            return [f"ATM_IDENTITY={self.lead}"]
+        name, team = self.tool_identity.split("@", 1)
+        return [f"ATM_IDENTITY={name}", f"ATM_TEAM={team}"]
 
     def recipient(self, address: str) -> str:
         if "@" in address:
@@ -188,7 +197,7 @@ class Executor:
             if dry_run:
                 return ActionOutcome(action, OutcomeKind.DRY_RUN, None)
             try:
-                result = self.runner.run(["env", f"ATM_IDENTITY={self.lead}", *argv], stdin)
+                result = self.runner.run(["env", *self.identity(action), *argv], stdin)
                 code, message = result.code, (result.stderr or result.stdout).strip()
             except (OSError, SubprocessError) as exc:
                 code, message = -1, f"{type(exc).__name__}: {exc}"

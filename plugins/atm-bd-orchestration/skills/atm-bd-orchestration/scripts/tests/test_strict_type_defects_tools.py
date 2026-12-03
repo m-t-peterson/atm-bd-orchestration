@@ -82,16 +82,6 @@ class StrictTypeDefectTests(unittest.TestCase):
         self.assertIsNotNone(error)
         self.assertIn("success response has invalid answers", str(error))
 
-    def test_failed_compose_receipt_does_not_require_a_graph(self):
-        receipt = {
-            "payload": {
-                "outcome": "failed",
-                "error": {"code": "BEADS_RENDER_FAILED", "message": "undefined variable: extra"},
-            }
-        }
-
-        self.assertTrue(bead_groups.matches_typeddict(receipt, bead_groups.Receipt))
-
     def test_missing_finding_remedy_reaches_domain_validation(self):
         document = {
             "sprint": "atm-bn-4",

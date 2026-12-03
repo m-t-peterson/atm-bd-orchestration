@@ -69,9 +69,8 @@ def test_the_header_is_pep_723_metadata_pinning_the_manifest_sc_compose_range():
     assert lines[1] == "# /// script" and lines[-1] == "# ///"
     metadata = tomllib.loads("\n".join(line[2:] for line in lines[2:-1]))
     assert metadata["requires-python"] == ">=3.11"
-    floor, ceiling = install.sc_compose_range()
-    assert f"sc-compose>={floor},<{ceiling}" in metadata["dependencies"]
-    assert {dep.split(">")[0].split("=")[0] for dep in metadata["dependencies"]} == {"pydantic", "pyyaml", "sc-compose"}
+    assert f"sc-compose>={install.sc_compose_range()}" in metadata["dependencies"]
+    assert {dep.split(">")[0].split("=")[0] for dep in metadata["dependencies"]} == {"pydantic", "pyyaml", "sc-compose", "sc-composer-beads"}
 
 
 def test_every_executable_script_starts_with_the_header_and_is_executable():
