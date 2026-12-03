@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from typing import Callable, Dict, Iterable, List, Literal, Mapping, NotRequired, Optional, Tuple, TYPE_CHECKING, TypeAlias
 
 try:
@@ -476,25 +476,74 @@ def harness_dests(dest: Path, codex_only: bool = False) -> List[Path]:
 
 AZURE_HOSTS = ("dev.azure.com", "visualstudio.com")
 AZURE_SSH_HOSTS = ("ssh.dev.azure.com", "vs-ssh.visualstudio.com")
+AZURE_ORIGIN_FORMS = (
+    "https://[user@]dev.azure.com/<organization>/<project>/_git/<repository>",
+    "https://[user@]dev.azure.com/<organization>/_git/<repository> (project named as the repository)",
+    "https://<organization>.visualstudio.com[/DefaultCollection]/<project>/_git/<repository>",
+    "git@ssh.dev.azure.com:v3/<organization>/<project>/<repository>",
+    "<organization>@vs-ssh.visualstudio.com:v3/<organization>/<project>/<repository>",
+    "https://<host>/tfs/<collection>/<project>/_git/<repository> (Azure DevOps Server)",
+)
+_AZURE_PART = re.compile(r"[A-Za-z0-9_.\- ]+")
 
 
-def _azure_slug(host: str, parts: List[str]) -> Optional[str]:
-    """organization/project/repository from an Azure DevOps origin's host and path parts, else None."""
+def _azure_refusal(url: str, why: str) -> InstallError:
+    forms = "".join(f"\n  {form}" for form in AZURE_ORIGIN_FORMS)
+    return InstallError(f"origin {url!r} is an Azure DevOps origin the installer cannot read: {why}. Accepted forms "
+                        f"(a trailing .git is ignored; a space in a name is written %20):{forms}\n"
+                        "Point origin at one of them with git remote set-url origin <url>, then rerun the install.")
+
+
+def _azure_part(url: str, part: str) -> str:
+    """One percent-decoded name of an Azure DevOps origin; a raw space or any character outside letters, digits,
+    '.', '_', '-' and a %20-encoded space is refused, naming it."""
+    if " " in part:
+        raise _azure_refusal(url, f"{part!r} has the character ' '; write a space in a name as %20")
+    decoded = unquote(part)
+    if not _AZURE_PART.fullmatch(decoded) or decoded.strip() != decoded:
+        bad = next((ch for ch in decoded if not _AZURE_PART.fullmatch(ch)), " ")
+        raise _azure_refusal(url, f"{part!r} has the character {bad!r}; names take letters, digits, '.', '_', '-' and "
+                                  "a space written %20")
+    return decoded
+
+
+def _azure_slug(url: str, host: str, parts: List[str]) -> str:
+    """organization/project/repository from an Azure DevOps origin's host and path parts; refuses any other form."""
     if host in AZURE_SSH_HOSTS:
-        slug = parts[1:] if len(parts) == 4 and parts[0] == "v3" else []
-    elif host == "dev.azure.com":
-        slug = [parts[0], parts[1], parts[3]] if len(parts) == 4 and parts[2] == "_git" else []
+        if len(parts) != 4 or parts[0] != "v3":
+            raise _azure_refusal(url, "an SSH origin is v3/<organization>/<project>/<repository>")
+        names = parts[1:]
     else:
-        organization = host.removesuffix(".visualstudio.com")
-        slug = ([organization, parts[0], parts[2]]
-                if "." not in organization and len(parts) == 3 and parts[1] == "_git" else [])
-    return "/".join(slug) if slug and all(slug) else None
+        if parts.count("_git") != 1 or parts[-2:-1] != ["_git"]:
+            raise _azure_refusal(url, "the path does not end in <project>/_git/<repository>")
+        before, repository = parts[:-2], parts[-1]
+        if host == "dev.azure.com":
+            owner = before[:1]
+            before = before[1:]
+        elif host.endswith(".visualstudio.com"):
+            owner = [host.removesuffix(".visualstudio.com")]
+            before = before[1:] if before[:1] == ["DefaultCollection"] else before
+        else:  # Azure DevOps Server: /tfs/<collection>/<project>/_git/<repository>
+            if before[:1] != ["tfs"]:
+                raise _azure_refusal(url, "an Azure DevOps Server origin is /tfs/<collection>/<project>/_git/<repository>")
+            owner, before = before[1:2], before[2:]
+        if len(owner) != 1 or "." in owner[0] or len(before) > 1:
+            raise _azure_refusal(url, "the path does not name one organization (or collection) and one project")
+        names = [owner[0], before[0] if before else repository, repository]  # short form: the project is the repository
+    if not all(names):
+        raise _azure_refusal(url, "a name is empty")
+    return "/".join(_azure_part(url, name) for name in names)
 
 
-def origin_slug(url: str) -> Optional[str]:
-    """The repository slug of an origin URL: organization/project/repository for Azure DevOps
-    (https://[user@]dev.azure.com/<org>/<project>/_git/<repo>, git@ssh.dev.azure.com:v3/<org>/<project>/<repo>,
-    https://<org>.visualstudio.com/<project>/_git/<repo>), owner/name for GitHub and any other host."""
+def _is_azure(host: str, parts: List[str]) -> bool:
+    return any(host == item or host.endswith("." + item) for item in (*AZURE_HOSTS, *AZURE_SSH_HOSTS)) or "_git" in parts
+
+
+def origin_slug(url: str) -> str:
+    """The repository slug of an origin URL: organization/project/repository for Azure DevOps (each form in
+    AZURE_ORIGIN_FORMS; a %20 in a name is decoded to a space), owner/name for GitHub and any other host. A trailing
+    .git is ignored. Raises InstallError naming the accepted forms and `git remote set-url` for an origin it cannot
+    read."""
     url = url.strip()
     if "://" in url:
         parsed = urlsplit(url)
@@ -502,21 +551,26 @@ def origin_slug(url: str) -> Optional[str]:
     else:
         host, _, path = url.rpartition("@")[2].partition(":")
     host = host.lower()
-    if any(host == item or host.endswith("." + item) for item in AZURE_HOSTS):
-        return _azure_slug(host, path.strip("/").split("/"))
+    parts = path.strip("/").split("/")
+    if parts and parts[-1].endswith(".git"):
+        parts[-1] = parts[-1].removesuffix(".git")
+    if _is_azure(host, parts):
+        return _azure_slug(url, host, parts)
     m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$", url)
-    return f"{m.group(1)}/{m.group(2)}" if m and m.group(1) != "_git" else None
+    if not m:
+        raise InstallError(f"origin {url!r} does not name owner/name (organization/project/repository on Azure DevOps); "
+                           "point origin at the repository with git remote set-url origin <url>, then rerun the install.")
+    return f"{m.group(1)}/{m.group(2)}"
 
 
-def _git_origin_slug(repo_root: Path) -> Optional[str]:
+def _git_origin_url(repo_root: Path) -> Optional[str]:
     try:
-        url = subprocess.run(
+        return subprocess.run(
             ["git", "-C", str(repo_root), "remote", "get-url", "origin"],
             check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-        ).stdout.strip()
+        ).stdout.strip() or None
     except (OSError, subprocess.CalledProcessError):
         return None
-    return origin_slug(url)
 
 
 def _registry_location(name: str) -> str:
@@ -633,10 +687,10 @@ def resolve_config(repo_root: Path, overrides: Mapping[str, ConfigInputValue], p
 
 def derived_values(repo_root: Path, config: Config) -> dict[str, str]:
     """The install-time render values that come from the repository itself."""
-    slug = _git_origin_slug(repo_root)
-    if not slug:
-        raise InstallError(f"{repo_root}: no git remote 'origin' with an owner/name URL (organization/project/repository "
-                           "on Azure DevOps); add one (git remote add origin ...)")
+    url = _git_origin_url(repo_root)
+    if not url:
+        raise InstallError(f"{repo_root}: no git remote 'origin'; add one (git remote add origin <url>)")
+    slug = origin_slug(url)
     return {
         "repo_slug": slug,
         "repo_name": slug.rsplit("/", 1)[-1],
