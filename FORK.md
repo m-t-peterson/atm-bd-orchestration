@@ -10,15 +10,27 @@ them before they are merged:
 | B | `radiant/lite-fix-and-land` | Lite QA findings fixed and re-checked; land cascades a multi-layer stack to the trunk (U1, U2, U10) |
 | C | `radiant/lite-provider-commands` (on B) | Lite runs on Azure DevOps: the provider's commands in every assignment, a head-bound merge, refused failed completions, an honest Azure gate (U3-U6) |
 
+Since Rand's v0.21.0 (`2915271e`) moved atm-bd-lite to `randlee/atm-bd`, the pull requests are split: A (rebased on
+v0.21.0) and C's core part (`radiant/core-azure-repo-forms`) go to `randlee/atm-bd-orchestration`; B and C's lite part
+are held for `randlee/atm-bd` until lite lands on its `main`. This union stays on `c74672b8` (release 0.20.2), the last
+release that ships lite, because it is what Radiant's lite team runs.
+
 The union adds one test that only it can hold, `plugins/atm-bd-orchestration/core/tests/collect/test_repo_form_equivalence.py`
-(the full installer's `origin_slug` against core's `split_repo` and the console), offered with C.
+(the full installer's `origin_slug` against core's `split_repo` and the console), offered with C's core part.
+
+## Do not upgrade a checkout that uses this pin to v0.21.0 or later
+
+atm-bd-orchestration v0.21.0's installer deletes an installed atm-bd-lite copy whose `SKILL.md` version is at or below
+0.21.0 (commit `456d5483`). A checkout installed from this branch carries such a copy, so running the v0.21.0 (or later)
+installer there removes the lite profile the team runs. Move the lite pin only to a rebased union or to a release that
+ships the equivalent, never by upgrading the pack in place.
 
 ## The exception and its end
 
 Radiant's rule is that every change to this pack goes upstream as a proposal and no patched copy is kept
 (REQ-SAF-0006). This branch is the one bounded exception, sc-radiant ADR-SYS-0055:
 
-- **What is pinned.** Only this branch's commit that adds this file, by Radiant's lite team (`atm-bd-orchestration-lite`
+- **What is pinned.** Only this branch's tip, the commit that last changes this file and nothing else, by Radiant's lite team (`atm-bd-orchestration-lite`
   in sc-radiant's `tools/registry.json`, an `unreleased-commit:` pin naming ADR-SYS-0055). Radiant's other teams stay
   on Rand's releases.
 - **Where it lives.** Only on this fork, which holds only branches A, B, C and this union branch. Nothing is pushed to
