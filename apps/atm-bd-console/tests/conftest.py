@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,8 +23,14 @@ def phase_repo(tmp_path: Path) -> Path:
     root = tmp_path / "phase-repo"
     shutil.copytree(Path(__file__).parent / "fixtures/beads/repo", root)
     (root / ".atm.toml").write_text('[atm]\ndefault_team = "atm-dev"\n')
-    subprocess.run(("git", "init", "-q", str(root)), check=True)
-    subprocess.run(("git", "-C", str(root), "remote", "add", "origin", "https://github.com/example/repo.git"), check=True)
+    # The repository `git init` + `git remote add origin` would leave, written directly: no child process to wait on.
+    git = root / ".git"
+    for sub in ("objects/info", "objects/pack", "refs/heads", "refs/tags"):
+        (git / sub).mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "config").write_text(
+        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n"
+        '[remote "origin"]\n\turl = https://github.com/example/repo.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n')
     return root
 
 # Only the system directories a fake script or a source's own subprocess needs; never the caller's PATH.

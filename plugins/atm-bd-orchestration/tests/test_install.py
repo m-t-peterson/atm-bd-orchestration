@@ -316,13 +316,25 @@ def test_change_report_without_a_known_lead_says_lead(tmp_path):
 
 
 def _intercept_atm(monkeypatch, fake: FakeAtm) -> FakeAtm:
-    """Answer only atm roster calls; tool checks, sc-compose and git still run for real."""
-    real = subprocess.run
+    """Answer the atm roster calls through `fake`, and every other command the installer runs with a controlled result.
+
+    Tool `--version` probes report each declared floor, the script-runtime probe reports the sc-compose floor, and
+    `git remote get-url origin` reports the origin make_repo set; any other command fails the test.
+    """
+    floors = dict(install.declared_tool_requirements())
+    floors["sc-compose"] = install.sc_compose_range()
 
     def run(argv, *args, **kwargs):
+        argv = list(argv)
         if argv[:1] == ["atm"] and argv[1] in ("members", "teams"):
             return fake(argv, **kwargs)
-        return real(argv, *args, **kwargs)
+        if argv[1:] == ["--version"] and argv[0] in floors:
+            return subprocess.CompletedProcess(argv, 0, f"{argv[0]} {floors[argv[0]]}\n", "")
+        if argv[:3] == ["uv", "run", "--script"]:
+            return subprocess.CompletedProcess(argv, 0, f"{floors['sc-compose']}\n", "")
+        if argv[:1] == ["git"] and argv[3:] == ["remote", "get-url", "origin"]:
+            return subprocess.CompletedProcess(argv, 0, "git@github.com:owner/my-repo.git\n", "")
+        raise AssertionError(f"unexpected command {argv}")
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(installer_execution, "provision_tool_identity", lambda _root: True)
