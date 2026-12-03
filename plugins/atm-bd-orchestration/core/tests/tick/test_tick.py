@@ -111,6 +111,7 @@ def test_the_default_collector_and_the_assignments_share_one_provider_resolve(tm
         return real(*args)
     fake = Collector([dev_bead()])
     def collect(phase, phase_file, ports, now, state_dir, provider_choice=None):  # the real collect's signature
+        assert provider_choice is not None  # the tick hands the default collector its one resolve
         seen.extend([provider_choice(), provider_choice()])  # the collector's provider reads
         return fake(phase, phase_file, ports, now, state_dir)
     monkeypatch.setattr(tick_module, "resolve_provider", counted)
