@@ -68,6 +68,16 @@ def merge(number, commit):
         state["branches"][branch] = value
     return True
 
+def readback(number):
+    """The merge commit as a readback sees it; the first `late` readbacks of a completed PR still read empty."""
+    p = pr(number)
+    late = state.get("late", {}).get(number, 0)
+    if late:
+        state["late"][number] = late - 1
+        save()
+        return ""
+    return p.get("merge_commit") or ""
+
 def out(value):
     print(value if isinstance(value, str) else json.dumps(value))
 
@@ -94,7 +104,9 @@ elif tool == "gh":
         p, fields = pr(args[2]), opt("--json")
         value = {"statusCheckRollup": checks_of(args[2]), "baseRefName": p["base"], "headRefOid": head_of(args[2]),
                  "state": p["state"], "mergeable": "conflicting" if p.get("conflicting") else "mergeable",
-                 "state,mergeCommit": p.get("merge_commit") or ""}[fields]
+                 "state,mergeCommit": ""}[fields]
+        if fields == "state,mergeCommit":  # read only here: the table above evaluates every entry
+            value = readback(args[2])
         out(value)
 elif tool == "az":
     if args[:2] == ["devops", "invoke"] and opt("--resource") == "commits":
@@ -123,7 +135,7 @@ elif tool == "az":
         value = {"lastMergeSourceCommit.commitId": head_of(opt("--id")), "targetRefName": "refs/heads/" + p["base"],
                  "status": status, "mergeStatus": p.get("merge_status", "succeeded")}.get(query)
         if value is None:  # the merged readback
-            value = (p.get("merge_commit") or "") if status == "completed" else ""
+            value = readback(opt("--id")) if status == "completed" else ""
         out(value)
 elif tool in ("atm", "sleep"):
     pass
@@ -189,15 +201,15 @@ class Stack:
     def load(self) -> dict:
         return json.loads(self.state_path.read_text())
 
-    def run(self) -> list[dict]:
-        """Run the land block once; return this run's calls."""
+    def run(self, waits: bool = False) -> list[dict]:
+        """Run the land block once; return this run's calls. Land does not wait unless `waits` allows it."""
         self.log_path.write_text("")
         env = {**os.environ, "PATH": f"{self.dir / 'bin'}{os.pathsep}{os.environ['PATH']}",
                "FAKE_STATE": str(self.state_path), "FAKE_LOG": str(self.log_path), "TMPDIR": str(self.dir)}
         subprocess.run(["bash", "-c", self.block], env=env, cwd=self.dir, check=True, capture_output=True,
                        text=True, timeout=60)
         calls = [json.loads(line) for line in self.log_path.read_text().splitlines()]
-        assert not [call for call in calls if call["tool"] == "sleep"], "land waited"
+        assert waits or not [call for call in calls if call["tool"] == "sleep"], "land waited"
         return calls
 
 
@@ -329,11 +341,22 @@ def test_a_non_build_policy_waiting_on_reviewers_is_pending_not_failing():
 @pytest.mark.parametrize("name", ["gh", "az"])
 def test_a_merge_without_a_merge_commit_and_a_pr_with_no_check_halt(tmp_path, name):
     stack = Stack(tmp_path / "unconfirmed", name, unconfirmed=["43"])
-    expect_halt(stack.run(), "LAND.MERGE_UNCONFIRMED", "layer 2 fix/F-2 (PR #43)", "none")
+    expect_halt(stack.run(waits=True), "LAND.MERGE_UNCONFIRMED", "layer 2 fix/F-2 (PR #43)", "none")
     stack = Stack(tmp_path / "none", name, default_checks=[])
     calls = stack.run()
     assert merges(calls) == []
     expect_halt(calls, "LAND.NO_BLOCKING_CHECK", "layer 2 fix/F-2 (PR #43)", "none")
+
+
+@pytest.mark.parametrize("name", ["gh", "az"])
+def test_a_merge_commit_that_reads_back_late_is_polled_for_not_reported_unconfirmed(tmp_path, name):
+    """The PR reads completed while the first merge-commit readbacks are still empty: land waits and proceeds."""
+    stack = Stack(tmp_path, name, late={"43": 2})
+    calls = stack.run(waits=True)
+    assert [call for call in calls if call["tool"] == "sleep"], "land never re-polled"
+    [(outcome, report)] = closes(calls)
+    assert outcome == "completed", report
+    assert all(stack.load()["prs"][str(n)]["state"] == "merged" for n in (41, 42, 43))
 
 
 def test_qa_names_only_the_providers_commands(tmp_path):
