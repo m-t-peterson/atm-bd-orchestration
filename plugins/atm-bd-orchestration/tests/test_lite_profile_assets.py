@@ -75,7 +75,10 @@ def _hook_close_actions() -> list[dict]:
     findings = hook_request(caller="qa", task_id="qa-task", outcome="completed", verdict="FINDINGS",
                             verdict_sha=target.head,
                             findings=[{"id": "F-1", "blocking": True}, {"id": "F-2", "blocking": False}])
-    poured = [bead("F-1", blocks_ids=["sprint-10"]), bead("F-2", blocks_ids=["bo"])]
+    poured = [bead(finding, stage="fix", branch=f"fix/{finding}", stack_bead="stack", blocks_ids=[target_id])
+              for finding, target_id in (("F-1", "sprint-10"), ("F-2", "bo"))]
+    poured += [bead(f"{finding}-qa", stage="qa", checked_bead=finding, blocks_ids=[target_id])
+               for finding, target_id in (("F-1", "sprint-10"), ("F-2", "bo"))]
     land = bead("land-task", T.Status.IN_PROGRESS, assignee="dev", stage="land")
     merged = hook_request(caller="dev", task_id="land-task", outcome="completed",
                           close_report=f'```json\n{{"merged":"{target.head}"}}\n```')
