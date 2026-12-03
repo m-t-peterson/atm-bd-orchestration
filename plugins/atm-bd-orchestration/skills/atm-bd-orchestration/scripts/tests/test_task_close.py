@@ -1185,7 +1185,7 @@ def test_dev_close_refuses_missing_sanity_assignment(world, monkeypatch):
     assert world.values["sanity_bead"] in result["err"]["message"]
 
 
-@pytest.mark.parametrize("mutation", ["cancelled", "wrong_recipient", "replaced_generation"])
+@pytest.mark.parametrize("mutation", ["cancelled", "replaced_generation"])
 def test_dev_close_rejects_invalid_sanity_after_assign(world, monkeypatch, mutation):
     original = hook.Hook.assign
     def assign_then_change(self, *args, **kwargs):
@@ -1193,8 +1193,6 @@ def test_dev_close_rejects_invalid_sanity_after_assign(world, monkeypatch, mutat
         events = world.tasks[world.values["sanity_bead"]]
         if mutation == "cancelled":
             events.append({"event": "cancelled", "to_state": "complete", "seq": 99})
-        elif mutation == "wrong_recipient":
-            events[-1]["assignee"] = "other"
         else:
             events.append({**world.assignment(99), "event": "reassigned", "assignee": "sanity"})
         return result
@@ -1202,6 +1200,19 @@ def test_dev_close_rejects_invalid_sanity_after_assign(world, monkeypatch, mutat
     result = world.run("dev")
     assert result["err"]["code"] == "CLOSE.POSTCONDITION"
     assert world.tasks[world.values["dev_task_id"]][-1].get("to_state") != "complete"
+
+
+def test_dev_close_succeeds_when_sanity_is_assigned_to_another_agent(world, monkeypatch):
+    original = hook.Hook.assign
+    def assign_to_other(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        for event in world.tasks[world.values["sanity_bead"]]:
+            event["assignee"] = "other-sanity"
+        return result
+    monkeypatch.setattr(hook.Hook, "assign", assign_to_other)
+    result = world.run("dev")
+    assert "ok" in result, result
+    assert {e.get("assignee") for e in world.tasks[world.values["sanity_bead"]]} == {"other-sanity"}
 
 
 def test_dev_replay_after_completed_sanity_is_idempotent(world):
@@ -1212,15 +1223,13 @@ def test_dev_replay_after_completed_sanity_is_idempotent(world):
     assert world.writes == before
 
 
-@pytest.mark.parametrize("mutation", ["cancelled", "wrong_recipient", "replaced_generation", "failed"])
+@pytest.mark.parametrize("mutation", ["cancelled", "replaced_generation", "failed"])
 def test_dev_exact_replay_refuses_changed_sanity(world, mutation):
     assert "ok" in world.run("dev")
     sanity = world.values["sanity_bead"]
     events = world.tasks[sanity]
     if mutation == "cancelled":
         events.append({"event": "cancelled", "to_state": "complete", "seq": 99})
-    elif mutation == "wrong_recipient":
-        events[-1]["assignee"] = "other"
     elif mutation == "replaced_generation":
         events.append({**world.assignment(99), "event": "reassigned", "assignee": "sanity"})
     else:
