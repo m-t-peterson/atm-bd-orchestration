@@ -117,7 +117,6 @@ from installer_execution import (
     herdr_rename_hint as herdr_rename_hint,
     pane_alias as pane_alias,
     provision_dev_sanity_member as provision_dev_sanity_member,
-    remove_stale_lite as remove_stale_lite,
     provision_tool_identity as provision_tool_identity,
     recommended_startup_block as recommended_startup_block,
     suggested_alias as suggested_alias,
@@ -168,8 +167,6 @@ def prepare(source_path: str, destination_path: str, options: InstallerHookInput
 def complete(source_path: str, destination_path: str, options: InstallerHookInput) -> dict[str, str]:
     """Place every file (rendered where listed), remove unchanged files no longer
     shipped, write the config, the install record and the roles."""
-    if (stale := remove_stale_lite(Path(destination_path))) is not None:
-        print(stale)
     plan, config, failure = _plan_or_fail(source_path, destination_path, options)
     if failure:
         return failure
@@ -182,6 +179,8 @@ def complete(source_path: str, destination_path: str, options: InstallerHookInpu
     print(f"{PACKAGE} {version}: {changed} file(s) written, {len(plan.writes) - changed} unchanged, "
           f"{len(plan.removals)} removed, {len(plan.backups)} backed up to {BACKUP_DIR}/; roles {'updated' if plan.registry_text is not None else 'unchanged'} "
           f"in {CONSUMER_REGISTRY}; config {CONFIG_OUT}; record {LOCK_OUT}")
+    if plan.lite_line is not None:
+        print(plan.lite_line)
     for line in completion_report(plan, config):
         print(line)
     return _ok()

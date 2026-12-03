@@ -1419,30 +1419,75 @@ def test_prepare_refuses_installer_below_python_floor(tmp_path, monkeypatch):
     assert not destination.exists()
 
 
-def _lite_copy(harness: Path, version: str) -> Path:
-    skill = harness / "skills/atm-bd-lite"
-    for rel in installer_execution.LITE_STALE_FILES:
-        (skill / rel).parent.mkdir(parents=True, exist_ok=True)
-        (skill / rel).write_text("x\n")
-    (skill / "SKILL.md").write_text(f"---\nname: atm-bd-lite\nversion: {version}\n---\n")
-    return skill
+LITE_FILES = ["SKILL.md", "hooks/task-close.md", "scripts/atm-bd-task-hook.py"]
 
 
-def test_a_lite_copy_this_package_distributed_is_removed(tmp_path):
-    skill = _lite_copy(tmp_path / ".claude", "0.21.0")
-    line = install.remove_stale_lite(tmp_path / ".claude")
-    assert line == (f"atm-bd-lite 0.21.0 removed from {skill}: {len(installer_execution.LITE_STALE_FILES)} stale file(s); "
-                    "atm-bd-lite now ships with atm-bd")
-    assert not skill.exists() and (tmp_path / ".claude/skills").is_dir()
+def _lite_install(repo: Path, version: str) -> list[str]:
+    """An atm-bd-lite copy as an older package left it: on disk and recorded in the lock."""
+    record = lock(repo)
+    keys = []
+    for rel in LITE_FILES:
+        key = f".claude/skills/atm-bd-lite/{rel}"
+        data = f"---\nname: atm-bd-lite\nversion: {version}\n---\n".encode() if rel == "SKILL.md" else b"x\n"
+        (repo / key).parent.mkdir(parents=True, exist_ok=True)
+        (repo / key).write_bytes(data)
+        record["files"][key] = sha(data)
+        keys.append(key)
+    (repo / install.LOCK_OUT).write_text(json.dumps(record))
+    return keys
 
 
-def test_a_newer_lite_copy_belongs_to_atm_bd_and_is_kept(tmp_path):
-    skill = _lite_copy(tmp_path / ".claude", "0.22.0")
-    before = {p: p.read_bytes() for p in skill.rglob("*") if p.is_file()}
-    line = install.remove_stale_lite(tmp_path / ".claude")
-    assert line == f"atm-bd-lite 0.22.0 kept at {skill}: not a copy this package distributed (atm-bd owns it)"
-    assert {p: p.read_bytes() for p in skill.rglob("*") if p.is_file()} == before
+@needs_sc_compose
+def test_an_unchanged_lite_copy_this_package_distributed_is_removed(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    assert run(repo, *QA)[0] == 0
+    keys = _lite_install(repo, "0.21.0")
+    capsys.readouterr()
+    assert install.main(["--dest", str(repo / ".claude")]) == 0
+    assert (f"atm-bd-lite 0.21.0 removed from {repo / '.claude/skills/atm-bd-lite/'}: 3 stale file(s); "
+            "atm-bd-lite now ships with atm-bd") in capsys.readouterr().out
+    assert not (repo / ".claude/skills/atm-bd-lite").exists()
+    assert not set(keys) & set(lock(repo)["files"])
 
 
-def test_no_lite_copy_prints_nothing(tmp_path):
-    assert install.remove_stale_lite(tmp_path / ".claude") is None
+@needs_sc_compose
+def test_a_modified_lite_file_fails_the_install_untouched_and_is_backed_up_with_overwrite(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    assert run(repo, *QA)[0] == 0
+    keys = _lite_install(repo, "0.21.0")
+    (repo / keys[2]).write_text("local edit\n")
+    before = snapshot(repo)
+    rc, err = run(repo, capsys=capsys)
+    assert rc == 1 and f"{keys[2]} was modified" in err and "no longer ships it" in err
+    assert snapshot(repo) == before   # a failed plan writes and removes nothing
+    rc, err = run(repo, "--overwrite", capsys=capsys)
+    assert rc == 0, err
+    [backup] = [p for p in (repo / ".backup").iterdir() if p.name != ".gitignore"]
+    assert (backup / keys[2]).read_text() == "local edit\n"
+    assert not (repo / ".claude/skills/atm-bd-lite").exists()
+
+
+@needs_sc_compose
+def test_a_failed_preflight_leaves_a_stale_lite_copy_in_place(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    assert run(repo, *QA)[0] == 0
+    _lite_install(repo, "0.21.0")
+    (repo / ".claude/skills/atm-beads/SKILL.md").write_text("local edit\n")
+    before = snapshot(repo)
+    rc, err = run(repo, capsys=capsys)
+    assert rc == 1 and ".claude/skills/atm-beads/SKILL.md was modified" in err
+    assert snapshot(repo) == before
+
+
+@needs_sc_compose
+def test_a_newer_lite_copy_belongs_to_atm_bd_and_is_kept(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    assert run(repo, *QA)[0] == 0
+    keys = _lite_install(repo, "0.22.0")
+    (repo / keys[2]).write_text("atm-bd's own bytes\n")
+    before = {k: (repo / k).read_bytes() for k in keys}
+    capsys.readouterr()
+    assert install.main(["--dest", str(repo / ".claude")]) == 0
+    assert (f"atm-bd-lite 0.22.0 kept at {repo / '.claude/skills/atm-bd-lite/'}: "
+            "not a copy this package distributed (atm-bd owns it)") in capsys.readouterr().out
+    assert {k: (repo / k).read_bytes() for k in keys} == before

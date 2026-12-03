@@ -774,6 +774,7 @@ class Plan:
     written: list[str] = field(default_factory=lambda: list[str]())     # files whose bytes changed (filled by apply_plan)
     members_added: list[str] = field(default_factory=lambda: list[str]())  # team members created (filled by apply_plan)
     sanity: Optional["SanityMember"] = None              # the dev-sanity roster outcome (filled by apply_plan)
+    lite_line: Optional[str] = None                      # what happens to an atm-bd-lite copy, printed after apply_plan
 
 
 def legacy_pkg_rel(key: str, target_prefix: str, legacy: dict[str, set[str]]) -> Optional[str]:
