@@ -1,6 +1,6 @@
 ---
 name: lite-land-assignment
-version: 2.1.0
+version: 2.1.1
 description: Land a verified lite sprint by cascading its stack down to the trunk.
 format: xml
 required_variables: [provider, provider.state, provider.head, provider.base, provider.base_prefix, provider.checks, provider.failing, provider.pending, provider.passing, provider.open_state, provider.merged_state, provider.merge, provider.merge_body, provider.merged, provider.merge_state, provider.conflicted, provider.rejected, provider.parents, task_id, phase, profile, repo, pr_number, branch, commit]
@@ -136,6 +136,11 @@ for I in $(seq "$TOP" -1 0); do
     if in_list "$MERGE_STATE" "$CONFLICTED"; then halt LAND.CONFLICT "PR #$PRN at $HEAD conflicts with $BASE" "$I"; fi
     if in_list "$MERGE_STATE" "$REJECTED_STATES"; then halt LAND.REJECTED "the provider refused to complete PR #$PRN at $HEAD ($MERGE_STATE)" "$I"; fi
     STATE=$(p_state "$PRN")
+    if in_list "$STATE" "$MERGED_STATES"; then  # completed between the two reads: read the merge commit again
+      [ "$POLL" -lt 12 ] || halt LAND.MERGE_UNCONFIRMED "PR #$PRN is $STATE but reads back no merge commit" "$I"
+      sleep 5
+      continue
+    fi
     in_list "$STATE" "$OPEN_STATES" || halt LAND.MERGE_UNCONFIRMED "PR #$PRN is $STATE but reads back no merge commit" "$I"
     [ "$POLL" -lt 12 ] || halt LAND.REJECTED "PR #$PRN is still open 60 seconds after its merge at $HEAD into $BASE" "$I"
     sleep 5
