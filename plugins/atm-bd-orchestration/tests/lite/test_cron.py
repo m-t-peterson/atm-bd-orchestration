@@ -178,15 +178,24 @@ def test_land_waits_for_the_recheck_of_a_fix_in_its_sprint():
     assert CRON.decide(after_fix(LANDING, qa, recheck), PARAMS) == []
 
 
-def test_land_after_a_passed_fix_targets_the_top_fix_layer():
+def test_land_after_a_passed_fix_starts_its_cascade_on_the_stack_top():
+    """Land is assigned on the top layer, the start of its cascade; land.xml.j2 merges each layer into its base."""
     qa = bead("qa", T.Status.CLOSED, stage=T.Stage.QA, sprint="sprint", checked_bead="dev")
     recheck = bead("F-1-qa", T.Status.CLOSED, stage=T.Stage.QA, sprint="sprint", checked_bead="F-1")
     done = [T.TaskFact("qa", QA, T.TaskState.COMPLETE, "qa"), T.TaskFact("F-1-qa", QA, T.TaskState.COMPLETE, "F-1-qa")]
     [action] = CRON.decide(after_fix(LANDING, qa, recheck, tasks=done), PARAMS)
     assert isinstance(action, T.Assign) and action.to == LEAD and action.bead_id == "land"
+    assert action.template == "templates/land.xml.j2"
     review = action.vars.review
     assert (review.pr_number, review.branch, review.commit) == (43, "fix/F-1", "f" * 40)
     assert CRON.decide(after_fix(LANDING, qa, recheck, tasks=done, checks_head=HEAD), PARAMS) == []
+
+
+
+def test_merge_style_is_one_constant():
+    source = Path(CRON.__file__).read_text()
+    assert CRON.MERGE_STYLE == "--merge"
+    assert source.count("--merge") == 1 and re.search(r'^MERGE_STYLE = "--merge"', source, re.MULTILINE)
 
 
 ROOT = "atm-phase-bo"
@@ -217,7 +226,7 @@ def test_last_land_closed_reports_once_how_to_close_the_phase_root():
     assert isinstance(report, T.Report)
     assert (report.key, report.queue, report.bead_id) == (f"cron:phase-landed:{ROOT}", "phase", ROOT)
     assert "`bd close s-1 stack`, then `bd close atm-phase-bo`" in report.text
-    assert "fix/F-1 (PR #43)" in report.text
+    assert "cascaded the stack down to main" in report.text and "bottom layer work (PR #42)" in report.text
 
 
 @pytest.mark.parametrize("changed,tasks,root", [

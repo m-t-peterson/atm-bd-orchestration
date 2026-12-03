@@ -1,7 +1,7 @@
 ---
 name: lite-land-assignment
-version: 1.0.0
-description: Land a verified lite sprint.
+version: 2.0.0
+description: Land a verified lite sprint by cascading its stack down to the trunk.
 format: xml
 required_variables: [task_id, phase, profile, repo, pr_number, branch, commit]
 metadata:
@@ -9,26 +9,115 @@ metadata:
 ---
 <land-task id="{{ task_id }}">
   <instructions><![CDATA[
-Start with `atm task start {{ task_id | string | cdata_escape }}`. Never write your own task bead; the task hook owns it.
-The scheduler assigned this task after QA PASS and passing CI. Run this landing block immediately:
+Start with `atm task start {{ task_id | string | cdata_escape }}`. The task hook owns your task bead's status; the only
+write this block makes to it is the `reviewed_heads` metadata, recorded once, before the first merge.
+The scheduler assigned this task on the stack top (PR {{ pr_number | string | cdata_escape }}, branch {{ branch | string | cdata_escape }}, head {{ commit | string | cdata_escape }}) after QA PASS and passing CI.
+Land cascades down: it merges the top layer's PR into the layer below, then each PR into its own base, down to the
+bottom PR into the trunk. Each merge is bound to the head land expects (the reviewed head, or the merge commit the
+step above produced) and waits for that PR's own checks. Any refusal, failed check, conflict or rejection stops the
+cascade with one report; nothing below the stopped layer is touched. Re-running land skips the merged layers and
+resumes at the highest unmerged one. Run this landing block immediately from the primary checkout:
 
 ```bash
 set -euo pipefail
+TASK_ID='{{ task_id | string | cdata_escape }}'
+PHASE='{{ phase | string | cdata_escape }}'
 REPO='{{ repo | string | cdata_escape }}'
-PR='{{ pr_number | string | cdata_escape }}'
-EXPECTED='{{ commit | string | cdata_escape }}'
-INFO=$(gh pr view "$PR" --repo "$REPO" --json headRefOid,statusCheckRollup)
-if [ "$(printf '%s' "$INFO" | jq -er '.headRefOid')" != "$EXPECTED" ] ||
-   ! printf '%s' "$INFO" | jq -e '.statusCheckRollup | length > 0 and all(.[]; (.conclusion // .state) as $state | ["SUCCESS", "NEUTRAL", "SKIPPED"] | index($state) != null)' >/dev/null; then
-  printf '%s\n' 'Assigned head changed or its checks are not passing.' | atm task close '{{ task_id | string | cdata_escape }}' refused --stdin
+TOP_PR='{{ pr_number | string | cdata_escape }}'
+TOP_HEAD='{{ commit | string | cdata_escape }}'
+PROFILE=$(sed -n 's/^profile_path = "\([^"]*\)"$/\1/p' ".atm-bd/phase-$PHASE.toml")
+MERGE_STYLE=$(sed -n 's/^MERGE_STYLE = "\([^"]*\)".*$/\1/p' "$(dirname "$PROFILE")/scripts/atm-bd-cron.py")
+test -n "$MERGE_STYLE"
+STACK=$(bd list --label "phase-$PHASE" --label stage:stack --all --json |
+  jq -er 'if length == 1 then .[0].id else error("expected one stage:stack bead") end')
+META=$(bd show "$STACK" --json | jq -e '.[0].metadata')
+TRUNK=$(printf '%s' "$META" | jq -er '.trunk')
+LAYERS=$(printf '%s' "$META" | jq -ce '[.layers[] | {pr, branch, head}] | if length > 0 then . else error("no stack layers") end')
+COUNT=$(printf '%s' "$LAYERS" | jq -er 'length')
+MERGED=''
+
+layer_name() { printf '%s' "$LAYERS" | jq -er --argjson i "$1" '"layer \($i) \(.[$i].branch) (PR #\(.[$i].pr))"'; }
+halt() {  # code, failed invariant, layer index
+  printf '%s\n' "$1: $2" "Stopped at $(layer_name "$3")." "Layers already merged: ${MERGED:-none}." \
+    "Next: fix the named cause, then re-run land; it skips the merged layers and resumes at layer $3." |
+    atm task close "$TASK_ID" refused --stdin
   exit 0
+}
+checks_state() {  # PASSING, FAILING, PENDING or NONE for a PR's status check rollup
+  jq -er '.statusCheckRollup | map((.conclusion // .state) // "") |
+    if length == 0 then "NONE"
+    elif any(.[]; . as $s | ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"] | index($s) != null) then "FAILING"
+    elif all(.[]; . as $s | ["SUCCESS", "NEUTRAL", "SKIPPED"] | index($s) != null) then "PASSING"
+    else "PENDING" end'
+}
+
+TOP=$((COUNT - 1))
+if [ "$(printf '%s' "$LAYERS" | jq -er '.[-1] | "\(.pr) \(.head)"')" != "$TOP_PR $TOP_HEAD" ]; then
+  halt LAND.FOREIGN_HEAD "the stack top recorded on $STACK is not the assigned PR $TOP_PR at $TOP_HEAD" "$TOP"
 fi
-gh pr merge "$PR" --repo "$REPO" --merge
-RESULT=$(gh pr view "$PR" --repo "$REPO" --json state,mergeCommit)
-test "$(printf '%s' "$RESULT" | jq -er '.state')" = MERGED
-MERGED=$(printf '%s' "$RESULT" | jq -er '.mergeCommit.oid')
-printf 'Merged\n```json\n{"merged":"%s"}\n```\n' "$MERGED" | atm task close '{{ task_id | string | cdata_escape }}' completed --stdin
+ROW=$(bd show "$TASK_ID" --json | jq -e '.[0]')
+REVIEWED=$(printf '%s' "$ROW" | jq -c '.metadata.reviewed_heads // empty | if type == "string" then fromjson else . end')
+if [ -z "$REVIEWED" ]; then
+  REVIEWED=$LAYERS
+  bd update "$TASK_ID" --set-metadata "reviewed_heads=$REVIEWED"
+elif [ "$(printf '%s' "$REVIEWED" | jq -c 'map([.pr, .branch])')" != "$(printf '%s' "$LAYERS" | jq -c 'map([.pr, .branch])')" ]; then
+  halt LAND.FOREIGN_HEAD "the stack's layers changed after land recorded their reviewed heads on $TASK_ID" "$TOP"
+fi
+
+BELOW=''  # the merge commit the step above produced on this layer's branch
+for I in $(seq "$TOP" -1 0); do
+  PR=$(printf '%s' "$REVIEWED" | jq -er --argjson i "$I" '.[$i].pr')
+  REVIEWED_HEAD=$(printf '%s' "$REVIEWED" | jq -er --argjson i "$I" '.[$i].head')
+  if [ "$I" -gt 0 ]; then BASE=$(printf '%s' "$REVIEWED" | jq -er --argjson i "$I" '.[$i - 1].branch'); else BASE=$TRUNK; fi
+  INFO=$(gh pr view "$PR" --repo "$REPO" --json state,headRefOid,baseRefName,mergeCommit,statusCheckRollup)
+  STATE=$(printf '%s' "$INFO" | jq -er '.state')
+  if [ "$STATE" = MERGED ]; then  # re-entry: a layer an earlier run merged
+    BELOW=$(printf '%s' "$INFO" | jq -r '.mergeCommit.oid // empty')
+    [ -n "$BELOW" ] || halt LAND.MERGE_UNCONFIRMED "PR #$PR is merged but names no merge commit" "$I"
+    MERGED="${MERGED:+$MERGED; }$(layer_name "$I") into $BASE at $BELOW"
+    continue
+  fi
+  [ "$STATE" = OPEN ] || halt LAND.REJECTED "PR #$PR is $STATE, not open" "$I"
+  [ "$(printf '%s' "$INFO" | jq -er '.baseRefName')" = "$BASE" ] ||
+    halt LAND.REJECTED "PR #$PR's base is not the layer below, $BASE" "$I"
+  HEAD=$(printf '%s' "$INFO" | jq -er '.headRefOid')
+  if [ -z "$BELOW" ]; then
+    EXPECTED=$REVIEWED_HEAD
+  else
+    EXPECTED=$BELOW
+    gh api "repos/$REPO/commits/$EXPECTED" | jq -e --arg reviewed "$REVIEWED_HEAD" '[.parents[].sha] | index($reviewed) != null' >/dev/null ||
+      halt LAND.NOT_DESCENDANT "the expected head $EXPECTED does not have the reviewed head $REVIEWED_HEAD as a parent" "$I"
+  fi
+  [ "$HEAD" = "$EXPECTED" ] || halt LAND.FOREIGN_HEAD "PR #$PR's head is $HEAD, not the expected $EXPECTED" "$I"
+  POLLS=0
+  while :; do
+    case "$(printf '%s' "$INFO" | checks_state)" in
+      PASSING) break ;;
+      FAILING) halt LAND.CHECK_FAILED "a check on PR #$PR at $HEAD failed" "$I" ;;
+      NONE) if [ -z "$BELOW" ] || [ "$POLLS" -ge 10 ]; then
+              halt LAND.NO_BLOCKING_CHECK "PR #$PR reports no check at $HEAD; land never merges a layer without one" "$I"
+            fi ;;
+    esac
+    POLLS=$((POLLS + 1))
+    [ "$POLLS" -le 60 ] || halt LAND.CHECK_FAILED "the checks on PR #$PR at $HEAD were still pending after 30 minutes" "$I"
+    sleep 30
+    INFO=$(gh pr view "$PR" --repo "$REPO" --json headRefOid,statusCheckRollup)
+    [ "$(printf '%s' "$INFO" | jq -er '.headRefOid')" = "$HEAD" ] ||
+      halt LAND.FOREIGN_HEAD "PR #$PR's head moved from $HEAD while land waited for its checks" "$I"
+  done
+  if ! gh pr merge "$PR" --repo "$REPO" "$MERGE_STYLE" --match-head-commit "$HEAD"; then
+    if [ "$(gh pr view "$PR" --repo "$REPO" --json mergeable | jq -r '.mergeable')" = CONFLICTING ]; then
+      halt LAND.CONFLICT "PR #$PR at $HEAD conflicts with $BASE" "$I"
+    fi
+    halt LAND.REJECTED "GitHub refused to merge PR #$PR at $HEAD into $BASE" "$I"
+  fi
+  BELOW=$(gh pr view "$PR" --repo "$REPO" --json state,mergeCommit | jq -r 'select(.state == "MERGED") | .mergeCommit.oid // empty')
+  [ -n "$BELOW" ] || halt LAND.MERGE_UNCONFIRMED "PR #$PR reads back no merge commit after the merge" "$I"
+  MERGED="${MERGED:+$MERGED; }$(layer_name "$I") into $BASE at $BELOW"
+done
+printf 'Merged %s\n```json\n{"merged":"%s"}\n```\n' "$MERGED" "$BELOW" | atm task close "$TASK_ID" completed --stdin
 ```
-If the task close fails, read the error, fix its named cause, and rerun the close with the same merge SHA; do not merge again or end your turn while the ATM task is open.
+If the task close fails, read the error, fix its named cause, and rerun only the close with the same merge SHA (the
+bottom PR's merge commit on the trunk); do not merge again or end your turn while the ATM task is open.
   ]]></instructions>
 </land-task>

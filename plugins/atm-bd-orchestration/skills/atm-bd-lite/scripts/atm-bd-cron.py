@@ -4,8 +4,11 @@ intent.md, "The close contract": "When the dev bead closes the QA bead is releas
 existing `atm task assign` path." Who and with what template: policy.toml params `qa_agent`, `qa_template`.
 A fix bead (a finding the QA template's pour block poured) is work like a dev bead: `dev_agent` with `dev_template`,
 stacked as a new layer. Its re-check QA bead, poured with it, is assigned like any QA bead once the fix closes.
+Land is assigned on the stack top; `templates/land.xml.j2` cascades it down, each layer's PR into its own base and the
+bottom PR into the trunk.
 """
 TIMEOUT_MS = 2500
+MERGE_STYLE = "--merge"  # the one merge style: land merges every layer with it and QA reviews for it
 
 from atm_bd_types import (Action, Assign, AssignVars, CheckState, Params, PhaseFacts, Report, ReviewTarget, Stage, Status,
                           TaskState)
@@ -84,7 +87,9 @@ def phase_landed(facts: PhaseFacts, running: set[str]) -> Report | None:
     rest = " ".join(bead.id for bead in beads if bead.status != Status.CLOSED and bead.id != root)
     close = f"`bd close {rest}`, then `bd close {root}`" if rest else f"`bd close {root}`"
     layers = [] if facts.stack is None else facts.stack.stack.layers
-    top = f"top layer {layers[-1].branch} (PR #{layers[-1].pr})" if layers else "no recorded layer"
+    trunk = facts.stack.trunk if facts.stack is not None else "the trunk"
+    bottom = f"bottom layer {layers[0].branch} (PR #{layers[0].pr})" if layers else "no recorded layer"
     return Report(f"cron:phase-landed:{root}", "phase", root,
-                  f"Every land bead is closed and no dev, fix, QA or land bead is open; the stack has {top}. "
-                  f"Confirm it merged, then close the phase: {close}. The phase cron stops when the root is closed.")
+                  f"Every land bead is closed and no dev, fix, QA or land bead is open; land cascaded the stack down "
+                  f"to {trunk}, ending with its {bottom}. Confirm that PR merged into {trunk}, then close the phase: "
+                  f"{close}. The phase cron stops when the root is closed.")

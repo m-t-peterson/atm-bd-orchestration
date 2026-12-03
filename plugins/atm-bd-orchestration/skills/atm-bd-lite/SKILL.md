@@ -28,11 +28,24 @@ The phase cron (`scripts/atm-bd-cron.py`) assigns each ready bead once. Dev and 
 they check; a land bead goes to `lead` with `land_template`, on the stack top, once the top's CI passes and every QA
 bead of its sprint is closed with no open task.
 
+Land cascades the stack down to the trunk: it merges the top layer's PR into the layer below, then each PR into its
+own base, and finally the bottom PR into the trunk. Before the first merge it records each layer's reviewed head on the
+land bead (`reviewed_heads`). Each merge is bound to the head land expects: the reviewed head, or, once the layer above
+has merged into this layer's branch, the merge commit that step produced, which must have the reviewed head as a
+parent. Land then waits for that PR's own checks and merges only when at least one check is reported and every check
+passes; there is no setting that merges a layer without a passing check. The merge style is `MERGE_STYLE` in
+`scripts/atm-bd-cron.py`, the one place it is defined; land reads it there. Any refusal stops the cascade with one
+report that names a stable code (`LAND.FOREIGN_HEAD`, `LAND.NOT_DESCENDANT`, `LAND.CHECK_FAILED`,
+`LAND.NO_BLOCKING_CHECK`, `LAND.CONFLICT`, `LAND.REJECTED`, `LAND.MERGE_UNCONFIRMED`), the failed invariant, the
+stopped layer, the layers already merged and the next action; nothing below the stopped layer is touched. The land bead
+reopens and is assigned again; the re-run skips the merged layers and resumes at the highest unmerged one, taking its
+expected head from the merge commit the layer above produced.
+
 QA findings are fixed, then checked again. The QA template's pour block pours each finding as a `stage:fix` bead
 carrying the dev template's `branch` (`fix/<id>`) and `stack_bead`, together with `<id>-qa`, the QA bead that re-checks
 the fix. A blocking finding and its re-check block the sprint bead, so the sprint lands only after the fix passes QA,
-and its land then targets the fix layer on top; a non-blocking one and its re-check block the phase bead.
+and its land cascade then starts at the fix layer on top; a non-blocking one and its re-check block the phase bead.
 
 No lite step closes the phase root, and the phase cron stops only when it is closed. Once every land bead is closed
-and no dev, fix, QA or land bead or task is open, the cron reports to `lead`, once, the stack top to confirm merged
-and the `bd close` commands for the phase's remaining open beads and then the root.
+and no dev, fix, QA or land bead or task is open, the cron reports to `lead`, once, the stack's bottom layer to confirm
+merged into the trunk and the `bd close` commands for the phase's remaining open beads and then the root.
