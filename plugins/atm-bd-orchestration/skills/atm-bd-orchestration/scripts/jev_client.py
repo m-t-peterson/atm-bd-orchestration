@@ -880,8 +880,9 @@ def announce(message: str, recipients: list[str], tool_identity: str, *, no_reci
         message = f"No escalation recipient is set; sending to the phase lead. {message}"
     for recipient in recipients:
         try:
-            sent = subprocess.run(["atm", "send", recipient, "--as", tool_identity, "--stdin"], input=message,
-                                  text=True, capture_output=True, timeout=15)
+            name, team = tool_identity.split("@", 1)
+            sent = subprocess.run(["atm", "send", recipient, "--stdin"], input=message, text=True, capture_output=True,
+                                  env={**os.environ, "ATM_IDENTITY": name, "ATM_TEAM": team}, timeout=15)
             if sent.returncode:
                 print(f"Announcement to {recipient} failed; coordinator must report the error via ATM.", file=sys.stderr)
         except (OSError, subprocess.TimeoutExpired):

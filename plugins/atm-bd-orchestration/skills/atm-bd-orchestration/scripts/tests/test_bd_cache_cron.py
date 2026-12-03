@@ -227,6 +227,6 @@ def test_send_uses_configured_tool_identity_and_reports_delivery(monkeypatch, co
     ok, _detail = cron.send("dev-team", "lead", "body", "configured-bot@tools")
     assert ok is delivered
     [(argv, kwargs)] = calls
-    assert argv == ["atm", "send", "lead@dev-team", "--as", "configured-bot@tools", "--stdin", "--json"]
+    assert argv == ["atm", "send", "lead@dev-team", "--stdin", "--json"]
     assert kwargs["input"] == "body"
-    assert "env" not in kwargs
+    assert (kwargs["env"]["ATM_IDENTITY"], kwargs["env"]["ATM_TEAM"]) == ("configured-bot", "tools")

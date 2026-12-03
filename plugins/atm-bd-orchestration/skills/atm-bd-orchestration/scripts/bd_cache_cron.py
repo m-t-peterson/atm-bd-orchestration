@@ -19,6 +19,7 @@ phase is active and the journal holds no pending or unannounced entries.
 """
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -72,9 +73,15 @@ def active_phases(cache, configured):
             if (cache.cached(info["root"]) or {}).get("status") not in (None, "closed")}
 
 
+def tool_env(tool_identity):
+    """The caller environment with the sender set to the repository tool identity (member@team)."""
+    name, team = tool_identity.split("@", 1)
+    return {**os.environ, "ATM_IDENTITY": name, "ATM_TEAM": team}
+
+
 def send(team, lead, body, tool_identity):
-    result = subprocess.run([ATM, "send", f"{lead}@{team}", "--as", tool_identity, "--stdin", "--json"], input=body,
-                            capture_output=True, text=True, check=False, timeout=10)
+    result = subprocess.run([ATM, "send", f"{lead}@{team}", "--stdin", "--json"], input=body,
+                            env=tool_env(tool_identity), capture_output=True, text=True, check=False, timeout=10)
     return result.returncode == 0, (result.stderr or result.stdout).strip()[-300:]
 
 
