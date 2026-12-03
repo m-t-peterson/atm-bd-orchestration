@@ -3,6 +3,7 @@ import shlex
 from pathlib import Path
 from types import SimpleNamespace
 import tomllib
+from urllib.parse import quote
 
 import jmespath
 import pytest
@@ -301,7 +302,10 @@ def test_an_azure_project_with_a_space_is_accepted_and_percent_encoded_in_urls(r
     provider, error = resolve_provider(recorded_runner(), "az", "contoso/My Project/web")
     assert error is None and provider is not None
     assert provider["clone_url"] == "https://dev.azure.com/contoso/My%20Project/_git/web"
-    assert provider["merge"][provider["merge"].index("--route-parameters") + 1] == "project=My Project"
+    uri = provider["merge"][provider["merge"].index("--uri") + 1]
+    assert uri == ("https://dev.azure.com/contoso/My%20Project/_apis/git/repositories/web/pullrequests/{pr}"
+                   "?api-version=7.1")  # the URL is percent-encoded; no argv route parameter remains
+    assert "--route-parameters" not in provider["merge"] and "--org" not in provider["merge"]
     assert provider["head"][-2:] == ["--org", "https://dev.azure.com/contoso"]
     assert " " not in assignment_provider(provider)["clone_url"].replace("'", "")
 
@@ -317,10 +321,21 @@ def test_split_repo_takes_the_azure_names_origin_slug_decodes(recorded_runner, r
     assert "/".join(split_repo("az", repo).values()) == repo
     provider, error = resolve_provider(recorded_runner(), "az", repo)
     assert error is None and provider is not None and provider["clone_url"] == clone
-    assert f"repositoryId={repo.split('/')[2]}" in provider["merge"]  # the decoded name, one whole argv element
+    organization, project, repository = (quote(part, safe="") for part in repo.split("/"))
+    assert provider["merge"][provider["merge"].index("--uri") + 1] == (
+        f"https://dev.azure.com/{organization}/{project}/_apis/git/repositories/{repository}/pullrequests/{{pr}}"
+        "?api-version=7.1")  # each name percent-encoded in the URL
+    assert f"--repository '{repo.split('/')[2]}'" in provider["create"]  # create takes the decoded name
 
 
-def test_every_run_time_placeholder_is_a_whole_argv_element():
+# Run-time words that sit inside one argv element rather than being one: az rest takes the pull request number in
+# its URL and a body file as `@file`; the template fills them in the shell-joined command.
+EMBEDDED = {("az", "merge", "pr"):
+            "https://dev.azure.com/{organization}/{project}/_apis/git/repositories/{repository}/pullrequests/{pr}"
+            "?api-version=7.1"}
+
+
+def test_every_run_time_placeholder_is_a_whole_element_or_sits_in_its_one_expected_element():
     words = {"pr": ("head", "checks", "base", "state", "merge", "merged", "merge_state"), "sha": ("parents",),
              "commit": ("merge",)}
     for name, provider in tomllib.loads(PROVIDERS_TOML.read_text(encoding="utf-8")).items():
@@ -334,8 +349,19 @@ def test_every_run_time_placeholder_is_a_whole_argv_element():
                 if word == "sha" and name == "gh":  # the REST path names the commit inside one argv element
                     assert hits == ["repos/{repo}/commits/{sha}"], (name, key)
                     continue
-                # a whole element, or one Azure route parameter (pullRequestId={pr}, commitId={sha})
+                if (name, key, word) in EMBEDDED:  # one element names the word inside it, exactly where listed
+                    assert hits == [EMBEDDED[(name, key, word)]], (name, key)
+                    continue
+                # a whole element, or one Azure route parameter (commitId={sha})
                 assert len(hits) == 1 and (hits[0] == f"{{{word}}}" or hits[0].endswith(f"={{{word}}}")), (name, key)
+    # the other run-time words, `{body_file}` and `{merge_style}`, only in merge (and create's own placeholders)
+    for name, provider in tomllib.loads(PROVIDERS_TOML.read_text(encoding="utf-8")).items():
+        for key in ("head", "checks", "base", "state", "merged", "merge_state", "parents"):
+            assert not [part for part in provider[key] if "{body_file}" in part or "{merge_style}" in part], (name, key)
+    toml = tomllib.loads(PROVIDERS_TOML.read_text(encoding="utf-8"))
+    assert "{merge_style}" in toml["gh"]["merge"] and "{body_file}" not in toml["gh"]["merge"]
+    assert [part for part in toml["az"]["merge"] if "{body_file}" in part] == ["@{body_file}"]
+    assert "{merge_style}" not in " ".join(toml["az"]["merge"])
 
 
 @pytest.mark.parametrize(("name", "repo", "suffix", "foreign"), [

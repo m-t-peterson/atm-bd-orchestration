@@ -1,9 +1,13 @@
 # Provider commands. The cron runs the head, checks and base argv lists; atm_bd_core.collect.provider
 # .assignment_provider renders the commands for the assignment templates. `{repo}` is the phase file's `repo`, and
 # each part of collect.provider.REPO_FORMS (owner/name, organization/project/repository) is also a placeholder,
-# filled when the provider is resolved. Run-time words stay for the template, each a whole argv element: `{pr}` a pull
-# request number, `{commit}` the head a merge is bound to, `{sha}` a commit, `{body_file}` a request body file and
-# `{merge_style}` the merge style the assigning profile passes. `create` keeps its own placeholders for the dev.
+# filled when the provider is resolved. Run-time words stay for the template: `{pr}` a pull request number, `{commit}`
+# the head a merge is bound to, `{sha}` a commit, `{body_file}` a request body file and `{merge_style}` the merge style
+# the assigning profile passes. Each is a whole argv element, ends an element as `=...`, or sits inside the one element
+# that needs it (az rest's URL ends `/pullrequests/{pr}?api-version=7.1` and its body is `@{body_file}`); the template
+# replaces the word in the shell-joined command, and the tests pin where each may appear. A URL element is filled
+# with percent-encoded fields (My Project is My%20Project), any other element with the decoded ones. `create` keeps
+# its own placeholders for the dev.
 # State lists are lowercase. A check state outside failing, pending and passing is an error, never a pass.
 [gh]
 repo_args = ["--repo", "{repo}"]
@@ -41,7 +45,7 @@ parents = ["gh", "api", "repos/{repo}/commits/{sha}", "--jq", "[.parents[].sha]"
 # the status is completed, and `merge_state` names a failed completion (conflicts, rejectedByPolicy, failure).
 [az]
 repo_args = ["--org", "https://dev.azure.com/{organization}"]
-unqualified = []
+unqualified = ["merge"]  # az rest names the organization in its URL and takes no --org
 base_prefix = "refs/heads/"
 failing = ["rejected", "broken"]
 pending = ["queued", "running", "waiting"]
@@ -53,12 +57,15 @@ rejected = ["rejectedbypolicy", "failure"]
 hosts = ["dev.azure.com", "visualstudio.com"]
 clone_url = "https://dev.azure.com/{organization}/{project}/_git/{repository}"
 stack_skill = ""
-create = "az repos pr create --source-branch '{head}' --target-branch '{base}' --title '{title}' --description @{body_file} --output json {repo_args}"
+create = "az repos pr create --project '{project}' --repository '{repository}' --source-branch '{head}' --target-branch '{base}' --title '{title}' --description @{body_file} --output json {repo_args}"
 checks = ["az", "repos", "pr", "policy", "list", "--id", "{pr}", "--query", "map(&((configuration.type.displayName == 'Build' || status != 'rejected') && status || 'waiting'), [?configuration.isBlocking])", "--output", "json"]
 base = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "targetRefName", "--output", "tsv"]
 head = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "lastMergeSourceCommit.commitId", "--output", "tsv"]
 state = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "status", "--output", "tsv"]
-merge = ["az", "devops", "invoke", "--area", "git", "--resource", "pullRequests", "--route-parameters", "project={project}", "repositoryId={repository}", "pullRequestId={pr}", "--http-method", "PATCH", "--in-file", "{body_file}", "--api-version", "7.1", "--output", "none"]
+# az rest, not az devops invoke: invoke resolves the pullRequests resource to the project-level route
+# (/_apis/git/pullRequests/{id}, GET only) and drops repositoryId, so a PATCH there is refused. az rest names the
+# repository-scoped route itself (and takes no --org, so merge is unqualified).
+merge = ["az", "rest", "--method", "patch", "--uri", "https://dev.azure.com/{organization}/{project}/_apis/git/repositories/{repository}/pullrequests/{pr}?api-version=7.1", "--resource", "499b84ac-1321-427f-aa17-267ca6975798", "--body", "@{body_file}", "--output", "none"]
 merge_body = "{\"status\": \"completed\", \"lastMergeSourceCommit\": {\"commitId\": \"{commit}\"}, \"completionOptions\": {\"mergeStrategy\": \"noFastForward\", \"bypassPolicy\": false, \"deleteSourceBranch\": false}}"
 merged = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "status == `\"completed\"` && lastMergeCommit.commitId || `\"\"`", "--output", "tsv"]
 merge_state = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "mergeStatus", "--output", "tsv"]

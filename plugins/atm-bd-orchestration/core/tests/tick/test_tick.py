@@ -76,10 +76,16 @@ def test_dev_assignment_renders_provider_command_from_real_table(tmp_path, monke
     assert variables["provider"] == assignment_provider(provider)
     assert variables["task_id"] == "tst-1.dev"
     table = tomllib.loads((Path(__file__).resolve().parents[2] / "atm_bd_core" / "providers.toml").read_text())
-    # create is the table's command with the provider's repository arguments filled in (az: --org)
-    assert variables["provider"]["create"] == table[provider_name]["create"].replace(
+    # create is the table's command with the provider's repository arguments filled in (az: --org) and, on Azure
+    # DevOps, its own --project and --repository: az does not detect them from the clone once --org is given
+    expected = table[provider_name]["create"].replace(
         "{repo_args}", shlex.join(provider["repo_args"] and [arg.replace("{organization}", repo.split("/")[0])
                                                              for arg in provider["repo_args"]]))
+    if provider_name == "az":
+        organization, project, repository = repo.split("/")
+        expected = expected.replace("{project}", project).replace("{repository}", repository)
+        assert f"--project '{project}' --repository '{repository}'" in expected
+    assert variables["provider"]["create"] == expected
 
     template = Path(argv[argv.index("--template") + 1])
     var_file = tmp_path / "assignment-vars.json"
