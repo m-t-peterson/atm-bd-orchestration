@@ -222,7 +222,8 @@ def test_repo_is_accepted_in_the_origin_providers_form(tmp_path, monkeypatch, or
     (GITHUB_ORIGINS, "gh", "RadiantDev/RadiantSource/HitlCore"), (GITHUB_ORIGINS, "gh", "owner"),
     (GITHUB_ORIGINS, "gh", "owner/"), (GITHUB_ORIGINS, "gh", "owner/re po"), (GITHUB_ORIGINS, "gh", ""),
     (AZURE_ORIGINS, "az", "RadiantSource/HitlCore"), (AZURE_ORIGINS, "az", "org/project/_git/repo"),
-    (AZURE_ORIGINS, "az", "org//repo"), (AZURE_ORIGINS, "az", "org/My Project/repo"),
+    (AZURE_ORIGINS, "az", "org//repo"), (AZURE_ORIGINS, "az", "org/My  Project/repo"),
+    (AZURE_ORIGINS, "az", "org/My%20Project/repo"), (AZURE_ORIGINS, "az", "org/My Project/re po"),
     (AZURE_ORIGINS, "az", "https://dev.azure.com/org/project/_git/repo"),
 ])
 def test_repo_in_another_form_is_refused_before_the_phase_file_changes(tmp_path, monkeypatch, origins, provider,

@@ -6,7 +6,7 @@ import tomllib
 
 import pytest
 from atm_bd_core.collect.provider import (REPO_FORMS, assignment_provider, pr_bases, remote_provider,
-                                          resolve_provider, top_checks, valid_repo)
+                                          resolve_provider, split_repo, top_checks, valid_repo)
 from atm_bd_types import CheckState, FactKind
 
 
@@ -188,7 +188,7 @@ def test_remote_provider_matches_each_origin_form(remote, expected):
 @pytest.mark.parametrize(("name", "repo", "expected"), [
     ("gh", "owner/repo", True), ("gh", "org/project/repo", False), ("gh", "owner", False),
     ("az", "org/project/repo", True), ("az", "project/repo", False), ("az", "org/project/repo/x", False),
-    ("az", "org/my project/repo", False), ("az", "org//repo", False), ("other", "owner/repo", False),
+    ("az", "org/my project/repo", True), ("az", "org/my  project/repo", False), ("az", "org//repo", False), ("other", "owner/repo", False),
 ])
 def test_valid_repo_takes_each_providers_form(name, repo, expected):
     assert valid_repo(name, repo) is expected
@@ -238,7 +238,14 @@ def test_azure_reads_name_the_configured_organization(recorded_runner):
     ("az", "owner/repo", "is not organization/project/repository"),
     ("az", "org//name", "the project has an empty part"),
     ("az", "org/my%20project/name", "the project has the character '%'"),
-    ("az", "org/my project/name", "the project has the character ' '"),
+    ("az", "org/my  project/name", "the project has the character ' '"),
+    ("az", "org/ my project/name", "the project has the character ' '"),
+    ("az", "org/my project /name", "the project has the character ' '"),
+    ("az", "org/my%20project/name", "single spaces between words"),
+    ("az", "org/my project/bad name", "the repository has the character ' '"),
+    ("az", "my org/project/name", "the organization has the character ' '"),
+    ("az", "org/my:project/name", "the project has the character ':'"),
+    ("gh", "my owner/name", "the owner has the character ' '"),
 ])
 def test_repo_must_have_the_provider_form(recorded_runner, name, repo, form):
     provider, error = resolve_provider(recorded_runner(), name, repo)
@@ -247,6 +254,19 @@ def test_repo_must_have_the_provider_form(recorded_runner, name, repo, form):
     remote = {"gh": "https://github.com/example/repo", "az": "https://dev.azure.com/example/p/_git/r"}[name]
     provider, error = resolve_provider(recorded_runner({"stdout": remote}), None, repo)
     assert provider is None and error is not None and form in error
+
+
+def test_an_azure_project_with_a_space_is_accepted_and_percent_encoded_in_urls(recorded_runner):
+    """j-1's origin_slug decodes My%20Project to org/My Project/repo; split_repo accepts that form (LEAD-002)."""
+    assert split_repo("az", "contoso/My Project/web") == {"organization": "contoso", "project": "My Project",
+                                                          "repository": "web"}
+    assert valid_repo("az", "contoso/My Project/web") and not valid_repo("az", "contoso/My%20Project/web")
+    provider, error = resolve_provider(recorded_runner(), "az", "contoso/My Project/web")
+    assert error is None and provider is not None
+    assert provider["clone_url"] == "https://dev.azure.com/contoso/My%20Project/_git/web"
+    assert provider["merge"][provider["merge"].index("--route-parameters") + 1] == "project=My Project"
+    assert provider["head"][-2:] == ["--org", "https://dev.azure.com/contoso"]
+    assert " " not in assignment_provider(provider)["clone_url"].replace("'", "")
 
 
 def test_every_run_time_placeholder_is_a_whole_argv_element():

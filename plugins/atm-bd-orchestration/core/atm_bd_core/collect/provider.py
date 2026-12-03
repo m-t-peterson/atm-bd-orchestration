@@ -5,7 +5,7 @@ import re
 import shlex
 import tomllib
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from atm_bd_types import CheckState, CollectError, FactKind, PrBase, TopChecks
 
@@ -17,6 +17,10 @@ from ._errors import READ_ERRORS
 # The one owner of the Azure repo-form grammar: the installer, the tick and the assignment templates read it here.
 REPO_FORMS: dict[str, tuple[str, ...]] = {"gh": ("owner", "name"), "az": ("organization", "project", "repository")}
 _REPO_PART = re.compile(r"[A-Za-z0-9_.-]+")
+# An Azure project name may hold single spaces between words (My Project), as the installer's origin_slug decodes
+# My%20Project; the decoded form is the one repo spelling, and every URL built from it percent-encodes the space.
+_SPACED_PART = re.compile(r"[A-Za-z0-9_.-]+(?: [A-Za-z0-9_.-]+)*")
+_SPACED_FIELDS = {"az": ("project",)}
 
 
 def repo_form(name):
@@ -27,7 +31,8 @@ def repo_form(name):
 def split_repo(name, repo):
     """`repo` split into the named parts of the provider's form ({'owner': ..., 'name': ...} for gh). Raises
     ValueError with the provider's own message for an unknown provider, a wrong number of parts, or a part outside
-    [A-Za-z0-9_.-] (a space or a percent-encoded character is named, not reinterpreted)."""
+    [A-Za-z0-9_.-] (an Azure project may also hold single spaces between words, as origin_slug decodes My%20Project;
+    any other character, a percent-encoded one included, is named, not reinterpreted)."""
     if name not in REPO_FORMS:
         raise ValueError(f"unknown provider {name!r}; use one of {', '.join(REPO_FORMS)}")
     form = REPO_FORMS[name]
@@ -35,11 +40,15 @@ def split_repo(name, repo):
     if len(parts) != len(form):
         raise ValueError(f"repo {repo!r} is not {repo_form(name)} for the {name} provider")
     for field, part in zip(form, parts):
-        if not _REPO_PART.fullmatch(part):
-            bad = next((ch for ch in part if not re.fullmatch(r"[A-Za-z0-9_.-]", ch)), "")
+        spaced = field in _SPACED_FIELDS.get(name, ())
+        if not (_SPACED_PART if spaced else _REPO_PART).fullmatch(part):
+            allowed_char = r"[A-Za-z0-9_. -]" if spaced else r"[A-Za-z0-9_.-]"
+            bad = next((ch for ch in part if not re.fullmatch(allowed_char, ch)), "")
+            if not bad and spaced and part:
+                bad = " "  # a leading, trailing or doubled space
             what = f"the character {bad!r}" if bad else "an empty part"
-            raise ValueError(f"repo {repo!r}: the {field} has {what}; {name} names it {repo_form(name)} with "
-                             f"letters, digits, '.', '_' and '-' only")
+            allowed = "letters, digits, '.', '_' and '-' only" + (" (and single spaces between words)" if spaced else "")
+            raise ValueError(f"repo {repo!r}: the {field} has {what}; {name} names it {repo_form(name)} with {allowed}")
     return dict(zip(form, parts))
 
 
@@ -91,11 +100,15 @@ def resolve_provider(runner, configured, repo=None):
         selected = dict(table[name])
         if repo:
             fields = _repo_fields(name, repo)
-            suffix = [_fill(part, fields) for part in selected.get("repo_args", [])]
+            # A URL carries each part percent-encoded (My Project is My%20Project); an argv element or a route
+            # parameter takes the decoded part as one whole element.
+            url_fields = {key: quote(value, safe="/") for key, value in fields.items()}
+            suffix = [_fill(part, url_fields if part.startswith("https://") else fields)
+                      for part in selected.get("repo_args", [])]
             for key in REPO_COMMANDS:
                 bare = key in selected.get("unqualified", [])  # a command that names the repository itself
                 selected[key] = [_fill(part, fields) for part in selected[key]] + ([] if bare else suffix)
-            selected["clone_url"] = _fill(selected["clone_url"], fields)
+            selected["clone_url"] = _fill(selected["clone_url"], url_fields)
             selected["create"] = _fill(selected["create"], {**fields, "repo_args": shlex.join(suffix)})
             selected["merge_body"] = _fill(selected["merge_body"], fields)
         return selected
