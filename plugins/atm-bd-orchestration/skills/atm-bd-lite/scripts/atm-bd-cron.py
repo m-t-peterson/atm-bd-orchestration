@@ -100,6 +100,14 @@ def decide(facts: PhaseFacts, params: Params) -> list[Action]:
                 actions.append(Report(f"cron:ci:{bead.id}", "ci", bead.id,
                                       f"Top {layer.head} CI failing; fix on the stack top."))
                 continue
+            if checks.state == CheckState.NONE:  # one report per PR (its key is the tick's reported state), never a merge
+                actions.append(Report(f"cron:no-blocking-check:{layer.pr}", "ci", bead.id,
+                                      f"LAND.NO_BLOCKING_CHECK: PR #{layer.pr} ({layer.branch}) at {layer.head} reports "
+                                      f"no blocking check (on Azure DevOps, no blocking branch policy evaluates it). Land "
+                                      f"never merges a pull request without a passing check, and no setting changes "
+                                      f"that. Next: add a required check (on Azure DevOps, a build-validation policy) "
+                                      f"for the branch PR #{layer.pr} targets; land is assigned once it passes."))
+                continue
             if checks.state != CheckState.PASSING:
                 continue
         review = ReviewTarget(repo, layer.pr, layer.branch, layer.head)

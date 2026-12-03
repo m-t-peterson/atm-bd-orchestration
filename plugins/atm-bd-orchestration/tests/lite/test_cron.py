@@ -7,6 +7,7 @@ from pathlib import Path
 import atm_bd_types as T
 import pytest
 from atm_bd_core.collect.provider import assignment_provider, resolve_provider
+from atm_bd_core.execute import Ledger, dedupe
 from atm_bd_types._native import _stack
 from lite_helpers import LEAD, QA, bead, layer, load_hook, phase_file
 
@@ -88,7 +89,7 @@ def test_completed_task_still_dedupes_its_bead_and_does_not_hold_qa():
 
 
 @pytest.mark.parametrize("state,head,expected", [(T.CheckState.PENDING, HEAD, None),
-    (T.CheckState.NONE, HEAD, None), (T.CheckState.PASSING, "b" * 40, None),
+    (T.CheckState.NONE, HEAD, "no-check"), (T.CheckState.PASSING, "b" * 40, None),
     (T.CheckState.FAILING, HEAD, "report"), (T.CheckState.PASSING, HEAD, "assign"), (None, HEAD, None)])
 def test_land_requires_passing_ci_on_exact_head(state, head, expected):
     actions = CRON.decide(facts(bead("land", stage=T.Stage.LAND), checks=state, head=head), PARAMS)
@@ -96,8 +97,20 @@ def test_land_requires_passing_ci_on_exact_head(state, head, expected):
         assert actions == []
     elif expected == "report":
         assert len(actions) == 1 and isinstance(actions[0], T.Report) and actions[0].key == "cron:ci:land"
+    elif expected == "no-check":  # a layer with no blocking check never turns green; say so instead of waiting
+        assert len(actions) == 1 and isinstance(actions[0], T.Report) and actions[0].key.startswith("cron:no-blocking-check:")
+        assert "LAND.NO_BLOCKING_CHECK" in actions[0].text
     else:
         assert len(actions) == 1 and isinstance(actions[0], T.Assign)
+
+
+def test_a_pr_with_no_blocking_check_is_reported_once_and_never_assigned():
+    tick = facts(bead("land", stage=T.Stage.LAND), checks=T.CheckState.NONE, head=HEAD)
+    [first], [second] = CRON.decide(tick, PARAMS), CRON.decide(tick, PARAMS)
+    assert isinstance(first, T.Report) and first == second  # one stable key per PR across ticks
+    assert re.search(r"PR #\d+", first.text) and "blocking branch policy" in first.text
+    assert dedupe([first], [], Ledger()).actions == [first]
+    assert dedupe([first], [first.key], Ledger()).actions == []  # the tick's reported state holds it
 
 
 @pytest.mark.parametrize("repo,layers", [(False, True), (True, False)])

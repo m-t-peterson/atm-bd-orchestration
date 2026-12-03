@@ -4,6 +4,7 @@
 
 ### Added
 - atm-bd-lite cron: once every land bead is closed and no dev, fix, QA or land bead or task is open, the cron reports to the lead, once (`cron:phase-landed:<root>`), the stack's bottom layer to confirm merged into the trunk and the `bd close` commands for the remaining open phase beads and then the phase root. No lite step closed the root, so the phase cron, which stops only when the root is closed, ran on after the last land.
+- atm-bd-lite cron: a land whose stack top reports no blocking check (on Azure DevOps, no blocking branch policy evaluates its pull request) is reported once per pull request (`cron:no-blocking-check:<pr>`, `LAND.NO_BLOCKING_CHECK`, naming the PR and the missing policy) and not assigned, instead of waiting silently. The gate is unchanged: no setting merges a pull request ungated.
 
 ### Changed
 - atm-bd-lite cron (hardening): land, and a QA bead, now count only tasks that are not `complete`, and land also waits while any QA bead of its sprint is open. ATM's task list already returns only open tasks, so this does not fix a hang; it keeps the guards correct if a task read ever includes completed tasks. A bead that has a task of any state is still never assigned again.

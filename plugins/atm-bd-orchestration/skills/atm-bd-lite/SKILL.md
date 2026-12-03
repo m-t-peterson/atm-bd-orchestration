@@ -30,7 +30,8 @@ state, merged readback and commit parents) from `core/atm_bd_core/providers.toml
 and resolved once per tick; a `repo` not in the provider's form is reported with the provider's own error. On Azure
 DevOps the land gate is the pull request's blocking branch policies: a build policy's `rejected` fails, another
 policy's `rejected` (a reviewer policy, say) waits on that policy, and land is assigned once every blocking policy is
-`approved`.
+`approved`. A pull request with no blocking check is reported once (`LAND.NO_BLOCKING_CHECK`, naming the PR) and land
+is not assigned; no setting merges a pull request without a passing check.
 
 The profile policy routes QA to `quality-mgr` with `templates/qa.xml.j2`.
 
