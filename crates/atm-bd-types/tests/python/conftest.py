@@ -9,7 +9,7 @@ from pathlib import Path
 CRATE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CRATE))  # gen_stubs
 sys.path.insert(0, str(CRATE.parents[1] / "plugins" / "atm-bd-orchestration" / "tests"))
-from host_isolation import _fixed_atm_identity  # noqa: E402,F401  # pyright: ignore[reportMissingImports]
+from host_isolation import _fixed_atm_identity  # noqa: F401  # pyright: ignore[reportMissingImports]
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
