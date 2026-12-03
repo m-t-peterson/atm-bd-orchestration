@@ -189,7 +189,8 @@ def test_remote_provider_matches_each_origin_form(remote, expected):
 @pytest.mark.parametrize(("name", "repo", "expected"), [
     ("gh", "owner/repo", True), ("gh", "org/project/repo", False), ("gh", "owner", False),
     ("az", "org/project/repo", True), ("az", "project/repo", False), ("az", "org/project/repo/x", False),
-    ("az", "org/my project/repo", True), ("az", "org/my  project/repo", False), ("az", "org//repo", False), ("other", "owner/repo", False),
+    ("az", "org/my project/repo", True), ("az", "org/my  project/repo", True), ("az", "org/my project /repo", False),
+    ("az", "org//repo", False), ("other", "owner/repo", False),
 ])
 def test_valid_repo_takes_each_providers_form(name, repo, expected):
     assert valid_repo(name, repo) is expected
@@ -274,12 +275,11 @@ def test_azure_reads_name_the_configured_organization(recorded_runner):
     ("az", "owner/repo", "is not organization/project/repository"),
     ("az", "org//name", "the project has an empty part"),
     ("az", "org/my%20project/name", "the project has the character '%'"),
-    ("az", "org/my  project/name", "the project has the character ' '"),
     ("az", "org/ my project/name", "the project has the character ' '"),
     ("az", "org/my project /name", "the project has the character ' '"),
-    ("az", "org/my%20project/name", "single spaces between words"),
-    ("az", "org/my project/bad name", "the repository has the character ' '"),
-    ("az", "my org/project/name", "the organization has the character ' '"),
+    ("az", "org/my%20project/name", "spaces between words"),
+    ("az", "org/my project/bad name ", "the repository has the character ' '"),
+    ("az", " my org/project/name", "the organization has the character ' '"),
     ("az", "org/my:project/name", "the project has the character ':'"),
     ("gh", "my owner/name", "the owner has the character ' '"),
 ])
@@ -303,6 +303,20 @@ def test_an_azure_project_with_a_space_is_accepted_and_percent_encoded_in_urls(r
     assert provider["merge"][provider["merge"].index("--route-parameters") + 1] == "project=My Project"
     assert provider["head"][-2:] == ["--org", "https://dev.azure.com/contoso"]
     assert " " not in assignment_provider(provider)["clone_url"].replace("'", "")
+
+
+@pytest.mark.parametrize(("repo", "clone"), [
+    ("contoso/My  Project/web", "https://dev.azure.com/contoso/My%20%20Project/_git/web"),
+    ("contoso/Fabrikam/My Repo", "https://dev.azure.com/contoso/Fabrikam/_git/My%20Repo"),
+    ("con toso/Fabrikam/web", "https://dev.azure.com/con%20toso/Fabrikam/_git/web"),
+])
+def test_split_repo_takes_the_azure_names_origin_slug_decodes(recorded_runner, repo, clone):
+    """One grammar for an Azure DevOps name (LEAD-002 round 2): spaces between words, a run of them included, in any
+    part, as j-1's origin_slug decodes each name of an origin (My%20%20Project is My  Project); never at either end."""
+    assert "/".join(split_repo("az", repo).values()) == repo
+    provider, error = resolve_provider(recorded_runner(), "az", repo)
+    assert error is None and provider is not None and provider["clone_url"] == clone
+    assert f"repositoryId={repo.split('/')[2]}" in provider["merge"]  # the decoded name, one whole argv element
 
 
 def test_every_run_time_placeholder_is_a_whole_argv_element():

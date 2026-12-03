@@ -17,10 +17,11 @@ from ._errors import READ_ERRORS
 # The one owner of the Azure repo-form grammar: the installer, the tick and the assignment templates read it here.
 REPO_FORMS: dict[str, tuple[str, ...]] = {"gh": ("owner", "name"), "az": ("organization", "project", "repository")}
 _REPO_PART = re.compile(r"[A-Za-z0-9_.-]+")
-# An Azure project name may hold single spaces between words (My Project), as the installer's origin_slug decodes
-# My%20Project; the decoded form is the one repo spelling, and every URL built from it percent-encodes the space.
-_SPACED_PART = re.compile(r"[A-Za-z0-9_.-]+(?: [A-Za-z0-9_.-]+)*")
-_SPACED_FIELDS = {"az": ("project",)}
+# An Azure DevOps name may hold spaces between words (My Project, or My  Project), never at either end: the rule the
+# full installer's origin_slug applies to each name it decodes from an origin (My%20Project). The decoded form is the
+# one repo spelling, and every URL built from it percent-encodes the space.
+_SPACED_PART = re.compile(r"[A-Za-z0-9_.-]+(?: +[A-Za-z0-9_.-]+)*")
+_SPACED_FIELDS = {"az": REPO_FORMS["az"]}
 
 
 def repo_form(name):
@@ -31,8 +32,8 @@ def repo_form(name):
 def split_repo(name, repo):
     """`repo` split into the named parts of the provider's form ({'owner': ..., 'name': ...} for gh). Raises
     ValueError with the provider's own message for an unknown provider, a wrong number of parts, or a part outside
-    [A-Za-z0-9_.-] (an Azure project may also hold single spaces between words, as origin_slug decodes My%20Project;
-    any other character, a percent-encoded one included, is named, not reinterpreted)."""
+    [A-Za-z0-9_.-] (an Azure DevOps name may also hold spaces between words, never at either end, as origin_slug
+    decodes My%20Project; any other character, a percent-encoded one included, is named, not reinterpreted)."""
     if name not in REPO_FORMS:
         raise ValueError(f"unknown provider {name!r}; use one of {', '.join(REPO_FORMS)}")
     form = REPO_FORMS[name]
@@ -45,9 +46,9 @@ def split_repo(name, repo):
             allowed_char = r"[A-Za-z0-9_. -]" if spaced else r"[A-Za-z0-9_.-]"
             bad = next((ch for ch in part if not re.fullmatch(allowed_char, ch)), "")
             if not bad and spaced and part:
-                bad = " "  # a leading, trailing or doubled space
+                bad = " "  # a leading or trailing space
             what = f"the character {bad!r}" if bad else "an empty part"
-            allowed = "letters, digits, '.', '_' and '-' only" + (" (and single spaces between words)" if spaced else "")
+            allowed = "letters, digits, '.', '_' and '-' only" + (" (and spaces between words)" if spaced else "")
             raise ValueError(f"repo {repo!r}: the {field} has {what}; {name} names it {repo_form(name)} with {allowed}")
     return dict(zip(form, parts))
 
