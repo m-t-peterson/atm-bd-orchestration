@@ -1414,31 +1414,78 @@ def test_prepare_refuses_installer_below_python_floor(tmp_path, monkeypatch):
     ("git@github.com:owner/my-repo.git", "owner/my-repo"),
     ("ssh://git@github.com/owner/my-repo.git", "owner/my-repo"),
     ("https://gitlab.example/group/project.git", "group/project"),
+])
+def test_origin_slug_reads_owner_and_name_off_azure_devops(origin, slug):
+    assert installer_common.origin_slug(origin) == slug
+
+
+def test_an_origin_without_owner_and_name_is_refused_naming_set_url():
+    with pytest.raises(installer_common.InstallError, match="does not name owner/name.*git remote set-url origin"):
+        installer_common.origin_slug("not-a-remote")
+
+
+@pytest.mark.parametrize(("origin", "slug"), [
+    # dev.azure.com/<org>/<project>/_git/<repo>, with or without a user and a trailing .git
     ("https://dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore", "RadiantDev/RadiantSource/HitlCore"),
-    ("https://RadiantDev@dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore", "RadiantDev/RadiantSource/HitlCore"),
+    ("https://RadiantDev@dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore.git", "RadiantDev/RadiantSource/HitlCore"),
+    # <org>.visualstudio.com[/DefaultCollection]/<project>/_git/<repo>
+    ("https://radiantdev.visualstudio.com/RadiantSource/_git/HitlCore", "radiantdev/RadiantSource/HitlCore"),
+    ("https://radiantdev.visualstudio.com/DefaultCollection/RadiantSource/_git/HitlCore",
+     "radiantdev/RadiantSource/HitlCore"),
+    # short dev.azure.com/<org>/_git/<repo>: Azure DevOps names the project as the repository
+    ("https://dev.azure.com/RadiantDev/_git/HitlCore", "RadiantDev/HitlCore/HitlCore"),
+    # on-prem Azure DevOps Server <host>/tfs/<collection>/<project>/_git/<repo>
+    ("https://tfs.example/tfs/Collection/Project/_git/Repo.git", "Collection/Project/Repo"),
+    # SSH
     ("git@ssh.dev.azure.com:v3/RadiantDev/RadiantSource/HitlCore", "RadiantDev/RadiantSource/HitlCore"),
     ("ssh://git@ssh.dev.azure.com/v3/RadiantDev/RadiantSource/HitlCore", "RadiantDev/RadiantSource/HitlCore"),
-    ("https://radiantdev.visualstudio.com/RadiantSource/_git/HitlCore", "radiantdev/RadiantSource/HitlCore"),
     ("RadiantDev@vs-ssh.visualstudio.com:v3/RadiantDev/RadiantSource/HitlCore", "RadiantDev/RadiantSource/HitlCore"),
-    # An Azure DevOps origin in no known form is refused, never read as `_git/<repo>` (#512).
-    ("https://dev.azure.com/RadiantDev/RadiantSource", None),
-    ("https://dev.azure.com/RadiantDev//_git/HitlCore", None),
-    ("https://radiantdev.visualstudio.com/DefaultCollection/RadiantSource/_git/HitlCore", None),
-    ("git@ssh.dev.azure.com:RadiantDev/RadiantSource/HitlCore", None),
-    ("https://tfs.example/tfs/Collection/Project/_git/Repo", None),
-    ("", None),
 ])
-def test_origin_slug_reads_github_and_azure_devops_origins(origin, slug):
+def test_origin_slug_reads_each_azure_devops_form_as_organization_project_repository(origin, slug):
     assert installer_common.origin_slug(origin) == slug
+
+
+@pytest.mark.parametrize(("origin", "why"), [
+    ("https://dev.azure.com/RadiantDev/RadiantSource", "does not end in <project>/_git/<repository>"),
+    ("https://dev.azure.com/RadiantDev/A/B/_git/HitlCore", "one organization (or collection) and one project"),
+    ("https://dev.azure.com/RadiantDev//_git/HitlCore", "a name is empty"),
+    ("git@ssh.dev.azure.com:RadiantDev/RadiantSource/HitlCore", "v3/<organization>/<project>/<repository>"),
+    ("https://tfs.example/Collection/Project/_git/Repo", "/tfs/<collection>/<project>/_git/<repository>"),
+])
+def test_an_unrecognised_azure_devops_origin_is_refused_naming_the_forms_and_set_url(origin, why):
+    with pytest.raises(installer_common.InstallError) as refused:
+        installer_common.origin_slug(origin)
+    message = str(refused.value)
+    assert why in message and "git remote set-url origin <url>" in message
+    assert all(form in message for form in installer_common.AZURE_ORIGIN_FORMS)
+
+
+def test_a_percent_encoded_space_in_an_azure_devops_name_is_decoded():
+    # Azure DevOps writes a project named "My Project" as My%20Project in its clone URLs: the one accepted spelling
+    assert installer_common.origin_slug("https://dev.azure.com/RadiantDev/My%20Project/_git/Hitl%20Core") == \
+        "RadiantDev/My Project/Hitl Core"
+
+
+@pytest.mark.parametrize(("origin", "character"), [
+    ("https://dev.azure.com/RadiantDev/My Project/_git/HitlCore", "' '"),
+    ("https://dev.azure.com/RadiantDev/My%2FProject/_git/HitlCore", "'/'"),
+    ("https://dev.azure.com/RadiantDev/Caf%C3%A9/_git/HitlCore", "'é'"),
+])
+def test_another_spelling_of_an_azure_devops_name_is_refused_naming_the_character(origin, character):
+    with pytest.raises(installer_common.InstallError, match=f"has the character {character}") as refused:
+        installer_common.origin_slug(origin)
+    assert "git remote set-url origin <url>" in str(refused.value)
 
 
 def test_derived_values_name_an_azure_devops_repository(tmp_path):
     run_command(["git", "init", "-q", str(tmp_path)], check=True)
+    with pytest.raises(installer_common.InstallError, match="no git remote 'origin'"):
+        installer_common.derived_values(tmp_path, {"bead_prefix": "hitl"})
     run_command(["git", "-C", str(tmp_path), "remote", "add", "origin",
                  "https://RadiantDev@dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore"], check=True)
     values = installer_common.derived_values(tmp_path, {"bead_prefix": "hitl"})
     assert (values["repo_slug"], values["repo_name"]) == ("RadiantDev/RadiantSource/HitlCore", "HitlCore")
     run_command(["git", "-C", str(tmp_path), "remote", "set-url", "origin",
                  "https://dev.azure.com/RadiantDev/RadiantSource"], check=True)
-    with pytest.raises(installer_common.InstallError, match="organization/project/repository"):
+    with pytest.raises(installer_common.InstallError, match="git remote set-url origin"):
         installer_common.derived_values(tmp_path, {"bead_prefix": "hitl"})

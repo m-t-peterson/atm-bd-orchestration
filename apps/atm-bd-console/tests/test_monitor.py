@@ -110,7 +110,7 @@ def test_missing_path_and_mismatched_profile_are_refused(tmp_path):
     selected = monitor.route(tmp_path, monitor.MonitorArgs("queues", phase="zz"), lambda _: 0, lambda *args: None).monitor
     assert isinstance(selected, monitor.PolicyMonitor)
     refusal = selected._tick(dry_run=True)
-    assert not isinstance(refusal, Path) and refusal.id == ErrorId.PROFILE_MISMATCH
+    assert isinstance(refusal, Refusal) and refusal.id == ErrorId.PROFILE_MISMATCH
 
 
 def test_profile_path_check_does_not_load_profile(tmp_path, monkeypatch):
@@ -139,7 +139,8 @@ def test_absolute_profile_path_written_by_the_installer_is_accepted(tmp_path):
     assert monitor.PolicyMonitor(elsewhere, "zz", {"profile": "lite", "profile_path": str(absolute)})._profile_path() == absolute
     missing = monitor.PolicyMonitor(tmp_path, "zz", {"profile": "lite", "profile_path": str(tmp_path / "gone.toml")})
     refusal = missing._profile_path()
-    assert not isinstance(refusal, Path) and refusal.id == ErrorId.PROFILE_MISMATCH
+    assert isinstance(refusal, Refusal)
+    assert not isinstance(refusal, Path) and refusal.id == ErrorId.PROFILE_MISMATCH  # narrows Path | Refusal for pyright
 
 
 def test_lite_tick_snapshot_and_dry_step(tmp_path, monkeypatch, capsys):

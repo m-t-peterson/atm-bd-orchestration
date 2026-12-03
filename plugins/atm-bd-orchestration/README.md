@@ -188,11 +188,34 @@ The files listed under `render:` in `registry.yaml` (examples, a few docs and
 tests) also carry install-time placeholders: `{{ dev_sanity_member }}`,
 `{{ bead_prefix }}`, `{{ worktree_base }}` from the
 configuration, and `{{ repo_slug }}`, `{{ repo_name }}` (git origin:
-`owner/name`, or `organization/project/repository` on Azure DevOps)
+`owner/name`, or `organization/project/repository` on Azure DevOps, below)
 and `{{ workflow_issues_root }}` (`<bead_prefix>-workflow-issues`)
 derived from the repository. Every other file, including every `*.j2` dispatch
 template, is copied byte for byte. `sc-sanity-jev` and `post_mortem_jev.py` call
 the Jev transport at `.claude/skills/atm-bd-orchestration/scripts/jev_client.py`.
+
+### Azure DevOps origin
+
+The installer reads an Azure DevOps origin as `organization/project/repository`
+(`installer_common.origin_slug`). It accepts these forms, with or without a
+trailing `.git`:
+
+- `https://[user@]dev.azure.com/<organization>/<project>/_git/<repository>`
+- `https://[user@]dev.azure.com/<organization>/_git/<repository>`: Azure DevOps's
+  short form, where the project has the repository's name
+  (`<organization>/<repository>/<repository>`)
+- `https://<organization>.visualstudio.com[/DefaultCollection]/<project>/_git/<repository>`
+- `git@ssh.dev.azure.com:v3/<organization>/<project>/<repository>` and
+  `<organization>@vs-ssh.visualstudio.com:v3/<organization>/<project>/<repository>`
+- `https://<host>/tfs/<collection>/<project>/_git/<repository>` (Azure DevOps
+  Server; the collection takes the organization's place)
+
+A name with a space is written as Azure DevOps writes it in its clone URLs,
+percent-encoded (`My%20Project`), and is decoded (`organization/My Project/repository`).
+That is the one accepted spelling: a raw space, or any other character than
+letters, digits, `.`, `_`, `-` and an encoded space, is refused naming the
+character. Any other Azure DevOps origin is refused with the accepted forms; point
+origin at one with `git remote set-url origin <url>` and rerun the install.
 
 ### Phase settings
 

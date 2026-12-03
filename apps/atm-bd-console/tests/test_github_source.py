@@ -448,3 +448,16 @@ def test_rest_same_named_jobs_from_different_apps_do_not_hide_a_failure(monkeypa
     success = {"name": "test", "conclusion": "success", "status": "completed", "id": 2, "app": {"slug": "app-b"}}
     pr = _rest_with_runs(monkeypatch, [failure, success])
     assert pr.ci is CiState.FAIL_BUG and pr.failed_checks == ("test",)
+
+
+@pytest.mark.parametrize("repo", ["owner/repo", ""])
+def test_stack_membership_with_github_off_reports_the_stack_command_stack_argv_builds(repo) -> None:
+    # #512: with github off the origin may be on Azure DevOps (an empty repository); nothing is read or validated
+    result = github_source.stack_membership("off", None, repo, 7, "main")
+    assert isinstance(result, Err) and isinstance(result.error, Rejected)
+    assert result.error.argv == github_source.stack_argv(repo, 7, validate=False)
+    if repo:
+        assert result.error.argv == github_source.stack_argv(repo, 7)
+    else:
+        with pytest.raises(ValueError, match="owner/name"):
+            github_source.stack_argv(repo, 7)
