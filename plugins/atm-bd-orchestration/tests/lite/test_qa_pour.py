@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from atm_bd_core.collect.provider import assignment_provider, resolve_provider
 
 TEMPLATE = Path(__file__).resolve().parents[2] / "skills/atm-bd-lite/templates/qa.xml.j2"
 FAKE_BD = """#!/bin/sh
@@ -27,6 +28,9 @@ FINDINGS = [{"id": "F-1", "title": "Blocking", "description": "it breaks", "bloc
 def bash_blocks(tmp_path: Path) -> list[str]:
     variables = {"task_id": "qa-1", "phase": "bo", "profile": "lite", "repo": "owner/repo", "pr_number": 42,
                  "branch": "work", "commit": "a" * 40}
+    provider, issue = resolve_provider(None, "gh", "owner/repo")
+    assert provider is not None and issue is None
+    variables["provider"] = assignment_provider(provider)  # what the tick's Executor adds to every Assign
     var_file = tmp_path / "vars.json"
     var_file.write_text(json.dumps(variables))
     rendered = subprocess.run(["sc-compose", "render", "--root", str(TEMPLATE.parent), "--strict", "--file",
@@ -112,7 +116,7 @@ def test_qa_reads_the_one_merge_style_from_the_installed_cron(tmp_path: Path) ->
     (tmp_path / ".atm-bd" / "phase-bo.toml").write_text(f'profile_path = "{profile}"\n')
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "gh").write_text("#!/bin/sh\nprintf '%s\\n' '{\"mergeable\":\"MERGEABLE\"}'\n")
+    (bin_dir / "gh").write_text("#!/bin/sh\nprintf '%s\\n' mergeable\n")  # the provider's merge_state readback
     (bin_dir / "gh").chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     proc = subprocess.run(["bash", "-c", block], env=env, cwd=tmp_path, check=True, capture_output=True, text=True,

@@ -74,8 +74,11 @@ def phase_provider(primary: Path, phase: str) -> str:
 
 def set_repo(primary: Path, phase: str, repo: str) -> None:
     name = phase_provider(primary, phase)
-    if not providers.valid_repo(name, repo):
-        raise ValueError(f"--repo must be {providers.REPO_FORMS[name]} for the {name} provider, got {repo!r}")
+    try:
+        providers.split_repo(name, repo)  # REPO_FORMS is the one owner of each provider's repo form
+    except ValueError as error:
+        raise ValueError(f"--repo must be {providers.repo_form(name)} for the {name} provider, got {repo!r}: {error}") \
+            from error
     path = primary / ".atm-bd" / f"phase-{phase}.toml"
 
     def transform(source: str) -> str:

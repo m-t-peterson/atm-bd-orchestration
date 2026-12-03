@@ -1,9 +1,9 @@
 ---
 name: lite-land-assignment
-version: 2.0.0
+version: 2.1.0
 description: Land a verified lite sprint by cascading its stack down to the trunk.
 format: xml
-required_variables: [task_id, phase, profile, repo, pr_number, branch, commit]
+required_variables: [provider, provider.state, provider.head, provider.base, provider.base_prefix, provider.checks, provider.failing, provider.pending, provider.passing, provider.open_state, provider.merged_state, provider.merge, provider.merge_body, provider.merged, provider.merge_state, provider.conflicted, provider.rejected, provider.parents, task_id, phase, profile, repo, pr_number, branch, commit]
 metadata:
   type: land-assignment
 ---
@@ -12,6 +12,7 @@ metadata:
 Start with `atm task start {{ task_id | string | cdata_escape }}`. The task hook owns your task bead's status; the only
 write this block makes to it is the `reviewed_heads` metadata, recorded once, before the first merge.
 The scheduler assigned this task on the stack top (PR {{ pr_number | string | cdata_escape }}, branch {{ branch | string | cdata_escape }}, head {{ commit | string | cdata_escape }}) after QA PASS and passing CI.
+Every provider action below is the phase provider's own command for {{ repo | string | cdata_escape }}.
 Land cascades down: it merges the top layer's PR into the layer below, then each PR into its own base, down to the
 bottom PR into the trunk. Each merge is bound to the head land expects (the reviewed head, or the merge commit the
 step above produced) and waits for that PR's own checks. Any refusal, failed check, conflict or rejection stops the
@@ -43,12 +44,32 @@ halt() {  # code, failed invariant, layer index
     atm task close "$TASK_ID" refused --stdin
   exit 0
 }
-checks_state() {  # PASSING, FAILING, PENDING or NONE for a PR's status check rollup
-  jq -er '.statusCheckRollup | map((.conclusion // .state) // "") |
+MERGED_STATES={{ provider.merged_state | cdata_escape }}
+OPEN_STATES={{ provider.open_state | cdata_escape }}
+CONFLICTED={{ provider.conflicted | cdata_escape }}
+REJECTED_STATES={{ provider.rejected | cdata_escape }}
+PR='' SHA='' COMMIT='' BODY_FILE="${TMPDIR:-/tmp}/$TASK_ID-merge.json"
+p_state() { PR=$1; {{ provider.state | replace("{pr}", "'" ~ '"$PR"' ~ "'") | cdata_escape }} | tr '[:upper:]' '[:lower:]'; }
+p_head() { PR=$1; {{ provider.head | replace("{pr}", "'" ~ '"$PR"' ~ "'") | cdata_escape }}; }
+p_base() { PR=$1; B=$({{ provider.base | replace("{pr}", "'" ~ '"$PR"' ~ "'") | cdata_escape }}); printf '%s' "${B#{{ provider.base_prefix | cdata_escape }}}"; }
+p_checks() { PR=$1; {{ provider.checks | replace("{pr}", "'" ~ '"$PR"' ~ "'") | cdata_escape }}; }
+p_merged() { PR=$1; {{ provider.merged | replace("{pr}", "'" ~ '"$PR"' ~ "'") | cdata_escape }}; }
+p_merge_state() { PR=$1; {{ provider.merge_state | replace("{pr}", "'" ~ '"$PR"' ~ "'") | cdata_escape }} | tr '[:upper:]' '[:lower:]'; }
+p_parents() { SHA=$1; {{ provider.parents | replace("{sha}", "'" ~ '"$SHA"' ~ "'") | cdata_escape }}; }
+p_merge() {  # merge_layer(pr, head): bound to the head land expects, in the one MERGE_STYLE
+  PR=$1; COMMIT=$2
+  printf '%s' {{ provider.merge_body | cdata_escape }} | sed "s/{commit}/$COMMIT/g" > "$BODY_FILE"
+  {{ provider.merge | replace("{pr}", "'" ~ '"$PR"' ~ "'") | replace("{commit}", "'" ~ '"$COMMIT"' ~ "'") | replace("{merge_style}", "'" ~ '"$MERGE_STYLE"' ~ "'") | replace("{body_file}", "'" ~ '"$BODY_FILE"' ~ "'") | cdata_escape }}
+}
+in_list() { jq -en --arg v "$1" --argjson list "$2" '$list | index($v) != null' >/dev/null; }
+checks_state() {  # PASSING, FAILING, PENDING, NONE or UNKNOWN for the provider's check states of a PR
+  jq -er --argjson failing {{ provider.failing | cdata_escape }} --argjson pending {{ provider.pending | cdata_escape }} \
+    --argjson passing {{ provider.passing | cdata_escape }} 'map(ascii_downcase) |
     if length == 0 then "NONE"
-    elif any(.[]; . as $s | ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"] | index($s) != null) then "FAILING"
-    elif all(.[]; . as $s | ["SUCCESS", "NEUTRAL", "SKIPPED"] | index($s) != null) then "PASSING"
-    else "PENDING" end'
+    elif any(.[]; . as $s | $failing | index($s) != null) then "FAILING"
+    elif any(.[]; . as $s | $pending | index($s) != null) then "PENDING"
+    elif all(.[]; . as $s | $passing | index($s) != null) then "PASSING"
+    else "UNKNOWN" end'
 }
 
 TOP=$((COUNT - 1))
@@ -66,53 +87,59 @@ fi
 
 BELOW=''  # the merge commit the step above produced on this layer's branch
 for I in $(seq "$TOP" -1 0); do
-  PR=$(printf '%s' "$REVIEWED" | jq -er --argjson i "$I" '.[$i].pr')
+  PRN=$(printf '%s' "$REVIEWED" | jq -er --argjson i "$I" '.[$i].pr')
   REVIEWED_HEAD=$(printf '%s' "$REVIEWED" | jq -er --argjson i "$I" '.[$i].head')
   if [ "$I" -gt 0 ]; then BASE=$(printf '%s' "$REVIEWED" | jq -er --argjson i "$I" '.[$i - 1].branch'); else BASE=$TRUNK; fi
-  INFO=$(gh pr view "$PR" --repo "$REPO" --json state,headRefOid,baseRefName,mergeCommit,statusCheckRollup)
-  STATE=$(printf '%s' "$INFO" | jq -er '.state')
-  if [ "$STATE" = MERGED ]; then  # re-entry: a layer an earlier run merged
-    BELOW=$(printf '%s' "$INFO" | jq -r '.mergeCommit.oid // empty')
-    [ -n "$BELOW" ] || halt LAND.MERGE_UNCONFIRMED "PR #$PR is merged but names no merge commit" "$I"
+  STATE=$(p_state "$PRN")
+  if in_list "$STATE" "$MERGED_STATES"; then  # re-entry: a layer an earlier run merged
+    BELOW=$(p_merged "$PRN")
+    [ -n "$BELOW" ] || halt LAND.MERGE_UNCONFIRMED "PR #$PRN is merged but names no merge commit" "$I"
     MERGED="${MERGED:+$MERGED; }$(layer_name "$I") into $BASE at $BELOW"
     continue
   fi
-  [ "$STATE" = OPEN ] || halt LAND.REJECTED "PR #$PR is $STATE, not open" "$I"
-  [ "$(printf '%s' "$INFO" | jq -er '.baseRefName')" = "$BASE" ] ||
-    halt LAND.REJECTED "PR #$PR's base is not the layer below, $BASE" "$I"
-  HEAD=$(printf '%s' "$INFO" | jq -er '.headRefOid')
+  in_list "$STATE" "$OPEN_STATES" || halt LAND.REJECTED "PR #$PRN is $STATE, not open" "$I"
+  [ "$(p_base "$PRN")" = "$BASE" ] || halt LAND.REJECTED "PR #$PRN's base is not the layer below, $BASE" "$I"
+  HEAD=$(p_head "$PRN")
   if [ -z "$BELOW" ]; then
     EXPECTED=$REVIEWED_HEAD
   else
     EXPECTED=$BELOW
-    gh api "repos/$REPO/commits/$EXPECTED" | jq -e --arg reviewed "$REVIEWED_HEAD" '[.parents[].sha] | index($reviewed) != null' >/dev/null ||
+    p_parents "$EXPECTED" | jq -e --arg reviewed "$REVIEWED_HEAD" 'index($reviewed) != null' >/dev/null ||
       halt LAND.NOT_DESCENDANT "the expected head $EXPECTED does not have the reviewed head $REVIEWED_HEAD as a parent" "$I"
   fi
-  [ "$HEAD" = "$EXPECTED" ] || halt LAND.FOREIGN_HEAD "PR #$PR's head is $HEAD, not the expected $EXPECTED" "$I"
+  [ "$HEAD" = "$EXPECTED" ] || halt LAND.FOREIGN_HEAD "PR #$PRN's head is $HEAD, not the expected $EXPECTED" "$I"
   POLLS=0
   while :; do
-    case "$(printf '%s' "$INFO" | checks_state)" in
+    case "$(p_checks "$PRN" | checks_state)" in
       PASSING) break ;;
-      FAILING) halt LAND.CHECK_FAILED "a check on PR #$PR at $HEAD failed" "$I" ;;
+      FAILING) halt LAND.CHECK_FAILED "a check on PR #$PRN at $HEAD failed" "$I" ;;
+      UNKNOWN) halt LAND.CHECK_FAILED "PR #$PRN at $HEAD reports a check state the provider does not list" "$I" ;;
       NONE) if [ -z "$BELOW" ] || [ "$POLLS" -ge 10 ]; then
-              halt LAND.NO_BLOCKING_CHECK "PR #$PR reports no check at $HEAD; land never merges a layer without one" "$I"
+              halt LAND.NO_BLOCKING_CHECK "PR #$PRN reports no blocking check at $HEAD; land never merges a layer without one" "$I"
             fi ;;
     esac
     POLLS=$((POLLS + 1))
-    [ "$POLLS" -le 60 ] || halt LAND.CHECK_FAILED "the checks on PR #$PR at $HEAD were still pending after 30 minutes" "$I"
+    [ "$POLLS" -le 60 ] || halt LAND.CHECK_FAILED "the checks on PR #$PRN at $HEAD were still pending after 30 minutes" "$I"
     sleep 30
-    INFO=$(gh pr view "$PR" --repo "$REPO" --json headRefOid,statusCheckRollup)
-    [ "$(printf '%s' "$INFO" | jq -er '.headRefOid')" = "$HEAD" ] ||
-      halt LAND.FOREIGN_HEAD "PR #$PR's head moved from $HEAD while land waited for its checks" "$I"
+    [ "$(p_head "$PRN")" = "$HEAD" ] || halt LAND.FOREIGN_HEAD "PR #$PRN's head moved from $HEAD while land waited for its checks" "$I"
   done
-  if ! gh pr merge "$PR" --repo "$REPO" "$MERGE_STYLE" --match-head-commit "$HEAD"; then
-    if [ "$(gh pr view "$PR" --repo "$REPO" --json mergeable | jq -r '.mergeable')" = CONFLICTING ]; then
-      halt LAND.CONFLICT "PR #$PR at $HEAD conflicts with $BASE" "$I"
+  if ! p_merge "$PRN" "$HEAD"; then  # the provider refused the merge request itself
+    if in_list "$(p_merge_state "$PRN")" "$CONFLICTED"; then
+      halt LAND.CONFLICT "PR #$PRN at $HEAD conflicts with $BASE" "$I"
     fi
-    halt LAND.REJECTED "GitHub refused to merge PR #$PR at $HEAD into $BASE" "$I"
+    halt LAND.REJECTED "the provider refused to merge PR #$PRN at $HEAD into $BASE" "$I"
   fi
-  BELOW=$(gh pr view "$PR" --repo "$REPO" --json state,mergeCommit | jq -r 'select(.state == "MERGED") | .mergeCommit.oid // empty')
-  [ -n "$BELOW" ] || halt LAND.MERGE_UNCONFIRMED "PR #$PR reads back no merge commit after the merge" "$I"
+  for POLL in 1 2 3 4 5 6 7 8 9 10 11 12; do  # completion is asynchronous on some providers; bounded
+    BELOW=$(p_merged "$PRN")
+    [ -z "$BELOW" ] || break
+    MERGE_STATE=$(p_merge_state "$PRN")
+    if in_list "$MERGE_STATE" "$CONFLICTED"; then halt LAND.CONFLICT "PR #$PRN at $HEAD conflicts with $BASE" "$I"; fi
+    if in_list "$MERGE_STATE" "$REJECTED_STATES"; then halt LAND.REJECTED "the provider refused to complete PR #$PRN at $HEAD ($MERGE_STATE)" "$I"; fi
+    STATE=$(p_state "$PRN")
+    in_list "$STATE" "$OPEN_STATES" || halt LAND.MERGE_UNCONFIRMED "PR #$PRN is $STATE but reads back no merge commit" "$I"
+    [ "$POLL" -lt 12 ] || halt LAND.REJECTED "PR #$PRN is still open 60 seconds after its merge at $HEAD into $BASE" "$I"
+    sleep 5
+  done
   MERGED="${MERGED:+$MERGED; }$(layer_name "$I") into $BASE at $BELOW"
 done
 printf 'Merged %s\n```json\n{"merged":"%s"}\n```\n' "$MERGED" "$BELOW" | atm task close "$TASK_ID" completed --stdin

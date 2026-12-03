@@ -11,8 +11,10 @@ from atm_bd_types import CheckState, FactKind
 
 
 PROVIDERS_TOML = Path(__file__).resolve().parents[2] / "atm_bd_core" / "providers.toml"
-PROVIDER_KEYS = frozenset({"repo_args", "base_prefix", "failing", "pending", "passing", "hosts",
-                           "clone_url", "stack_skill", "create", "checks", "base", "head", "merge", "merged"})
+PROVIDER_KEYS = frozenset({"repo_args", "unqualified", "base_prefix", "failing", "pending", "passing", "open_state", "merged_state",
+                           "conflicted", "rejected", "hosts", "clone_url", "stack_skill", "create", "checks", "base",
+                           "head", "state", "merge", "merge_body", "merged", "merge_state", "parents"})
+AZ_CHECKS_QUERY = "map(&((configuration.type.displayName == 'Build' || status != 'rejected') && status || 'waiting'), [?configuration.isBlocking])"
 ALLOWED_PROVIDER_KEYS = {"gh": PROVIDER_KEYS, "az": PROVIDER_KEYS}
 
 
@@ -50,8 +52,7 @@ def test_provider_key_guard_rejects_reintroduced_transport_and_payload(forbidden
      ["gh", "pr", "view", "5", "--json", "baseRefName", "--jq", ".baseRefName"], "success", "main"),
     ("https://dev.azure.com/example/repo",
      ["az", "repos", "pr", "show", "--id", "5", "--query", "lastMergeSourceCommit.commitId", "--output", "tsv"],
-     ["az", "repos", "pr", "policy", "list", "--id", "5", "--query", "[?configuration.isBlocking].status", "--output",
-      "json"],
+     ["az", "repos", "pr", "policy", "list", "--id", "5", "--query", AZ_CHECKS_QUERY, "--output", "json"],
      ["az", "repos", "pr", "show", "--id", "5", "--query", "targetRefName", "--output", "tsv"], "approved", "refs/heads/main"),
 ])
 def test_provider_commands_and_check_states(recorded_runner, remote, head_argv, checks_argv, base_argv, check_state, base_response):
@@ -199,7 +200,7 @@ def test_every_shipped_provider_names_its_repo_form():
 
 @pytest.mark.parametrize(("states", "expected"), [
     (["approved"], CheckState.PASSING),
-    (["approved", "notApplicable"], CheckState.PASSING),
+    (["approved", "waiting"], CheckState.PENDING),  # a non-build blocking policy's rejected, reported as waiting
     (["approved", "queued"], CheckState.PENDING),
     (["running"], CheckState.PENDING),
     (["approved", "rejected", "running"], CheckState.FAILING),
@@ -226,9 +227,8 @@ def test_azure_reads_name_the_configured_organization(recorded_runner):
     assert error is None and checks.state == CheckState.PASSING
     bases, error = pr_bases(runner, provider, [layer])
     assert bases is not None and error is None and bases[0].base == "main"
-    assert runner.calls[1][0] == ["az", "repos", "pr", "policy", "list", "--id", "7", "--query",
-                                  "[?configuration.isBlocking].status", "--output", "json",
-                                  "--org", "https://dev.azure.com/contoso"]
+    assert runner.calls[1][0] == ["az", "repos", "pr", "policy", "list", "--id", "7", "--query", AZ_CHECKS_QUERY,
+                                  "--output", "json", "--org", "https://dev.azure.com/contoso"]
     assert all(argv[-2:] == ["--org", "https://dev.azure.com/contoso"] for argv, _ in runner.calls)
 
 
@@ -236,8 +236,9 @@ def test_azure_reads_name_the_configured_organization(recorded_runner):
     ("gh", "org/project/name", "is not owner/name"),
     ("gh", "owner", "is not owner/name"),
     ("az", "owner/repo", "is not organization/project/repository"),
-    ("az", "org//name", "is not organization/project/repository"),
-    ("az", "org/my%20project/name", "is not organization/project/repository"),
+    ("az", "org//name", "the project has an empty part"),
+    ("az", "org/my%20project/name", "the project has the character '%'"),
+    ("az", "org/my project/name", "the project has the character ' '"),
 ])
 def test_repo_must_have_the_provider_form(recorded_runner, name, repo, form):
     provider, error = resolve_provider(recorded_runner(), name, repo)
@@ -248,11 +249,22 @@ def test_repo_must_have_the_provider_form(recorded_runner, name, repo, form):
     assert provider is None and error is not None and form in error
 
 
-def test_every_pr_placeholder_is_a_whole_argv_element():
+def test_every_run_time_placeholder_is_a_whole_argv_element():
+    words = {"pr": ("head", "checks", "base", "state", "merge", "merged", "merge_state"), "sha": ("parents",),
+             "commit": ("merge",)}
     for name, provider in tomllib.loads(PROVIDERS_TOML.read_text(encoding="utf-8")).items():
-        for key in ("head", "checks", "base", "merge", "merged"):
-            assert provider[key].count("{pr}") == 1, (name, key)
-            assert all(part == "{pr}" or "{pr}" not in part for part in provider[key]), (name, key)
+        for word, keys in words.items():
+            for key in keys:
+                argv = provider[key]
+                hits = [part for part in argv if f"{{{word}}}" in part]
+                if word == "commit" and name == "az":  # Azure binds the head in the PATCH body, not the argv
+                    assert not hits and "{commit}" in provider["merge_body"], (name, key)
+                    continue
+                if word == "sha" and name == "gh":  # the REST path names the commit inside one argv element
+                    assert hits == ["repos/{repo}/commits/{sha}"], (name, key)
+                    continue
+                # a whole element, or one Azure route parameter (pullRequestId={pr}, commitId={sha})
+                assert len(hits) == 1 and (hits[0] == f"{{{word}}}" or hits[0].endswith(f"={{{word}}}")), (name, key)
 
 
 @pytest.mark.parametrize(("name", "repo", "suffix", "foreign"), [
@@ -264,13 +276,17 @@ def test_assignment_provider_gives_shell_ready_commands(recorded_runner, name, r
     provider, error = resolve_provider(recorded_runner(), name, repo)
     assert provider is not None and error is None
     variables = assignment_provider(provider)
-    assert set(variables) == {"create", "clone_url", "head", "checks", "base", "merge", "merged", "passing",
-                              "stack_skill"}
-    assert variables["create"] == table["create"]
-    for key in ("head", "checks", "base", "merge", "merged"):
-        assert variables[key].count("'{pr}'") == 1
-        assert shlex.split(variables[key]) == [*table[key], *suffix]
-    assert json.loads(shlex.split(variables["passing"])[0]) == table["passing"]
+    assert set(variables) == {"create", "clone_url", "head", "checks", "base", "state", "merge", "merge_body",
+                              "merged", "merge_state", "parents", "failing", "pending", "passing", "open_state",
+                              "merged_state", "conflicted", "rejected", "base_prefix", "stack_skill"}
+    assert "{repo_args}" not in variables["create"] and ("--org" in variables["create"]) is (name == "az")
+    for key in ("head", "checks", "base", "state", "merge", "merged", "merge_state", "parents"):
+        assert shlex.split(variables[key]) == provider[key], key
+        assert (provider[key][-len(suffix):] == suffix) is (key not in table["unqualified"]), key
+        assert not any(f"{{{field}}}" in variables[key] for field in ("repo", "owner", "name", "organization",
+                                                                         "project", "repository")), key
+    for key in ("failing", "pending", "passing", "open_state", "merged_state", "conflicted", "rejected"):
+        assert json.loads(shlex.split(variables[key])[0]) == table[key]
     assert shlex.split(variables["clone_url"]) == [provider["clone_url"]]
     assert "{" not in variables["clone_url"]
     assert not any(word in value for value in variables.values() for word in foreign)

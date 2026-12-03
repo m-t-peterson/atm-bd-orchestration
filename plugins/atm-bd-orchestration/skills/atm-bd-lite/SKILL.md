@@ -25,10 +25,12 @@ checks it against the phase's provider: the phase file's `provider`, else the pr
 
 The installer registers all three hooks and the phase cron using generated launchers and verifies the registrations.
 
-The dev, fix, QA and land assignments render the phase provider's commands (clone, pull request reads, merge and
-merged readback) from `core/atm_bd_core/providers.toml`, named for the phase file's `repo`. On Azure DevOps the land
-gate is the pull request's blocking branch policies: land is assigned once at least one is evaluated and every one is
-approved or not applicable.
+The dev, fix, QA and land assignments render the phase provider's commands (clone, pull request reads, merge, merge
+state, merged readback and commit parents) from `core/atm_bd_core/providers.toml`, named for the phase file's `repo`
+and resolved once per tick; a `repo` not in the provider's form is reported with the provider's own error. On Azure
+DevOps the land gate is the pull request's blocking branch policies: a build policy's `rejected` fails, another
+policy's `rejected` (a reviewer policy, say) waits on that policy, and land is assigned once every blocking policy is
+`approved`.
 
 The profile policy routes QA to `quality-mgr` with `templates/qa.xml.j2`.
 
@@ -42,7 +44,10 @@ Land cascades the stack down to the trunk: it merges the top layer's PR into the
 own base, and finally the bottom PR into the trunk. Before the first merge it records each layer's reviewed head on the
 land bead (`reviewed_heads`). Each merge is bound to the head land expects: the reviewed head, or, once the layer above
 has merged into this layer's branch, the merge commit that step produced, which must have the reviewed head as a
-parent. Land then waits for that PR's own checks and merges only when at least one check is reported and every check
+parent. On GitHub the bound is `gh pr merge --match-head-commit`; on Azure DevOps land completes the pull request with
+`lastMergeSourceCommit` set to that head and explicit completion options (a merge commit, no policy bypass), so it
+inherits no merge strategy or bypass, and a completion that fails (`mergeStatus` `conflicts` or `rejectedByPolicy`)
+stops the cascade instead of being polled. Land then waits for that PR's own checks and merges only when at least one check is reported and every check
 passes; there is no setting that merges a layer without a passing check. The merge style is `MERGE_STYLE` in
 `scripts/atm-bd-cron.py`, the one place it is defined; land and QA read it there. Any refusal stops the cascade with one
 report that names a stable code (`LAND.FOREIGN_HEAD`, `LAND.NOT_DESCENDANT`, `LAND.CHECK_FAILED`,

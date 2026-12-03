@@ -14,8 +14,33 @@ from ._errors import READ_ERRORS
 
 # The repository spelling each provider's commands and clone URL take: owner/name on GitHub, and
 # organization/project/repository on Azure DevOps (https://dev.azure.com/{organization}/{project}/_git/{repository}).
-REPO_FORMS = {"gh": "owner/name", "az": "organization/project/repository"}
+# The one owner of the Azure repo-form grammar: the installer, the tick and the assignment templates read it here.
+REPO_FORMS: dict[str, tuple[str, ...]] = {"gh": ("owner", "name"), "az": ("organization", "project", "repository")}
 _REPO_PART = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+def repo_form(name):
+    """The spelling of a provider's repo form, such as `organization/project/repository`."""
+    return "/".join(REPO_FORMS[name])
+
+
+def split_repo(name, repo):
+    """`repo` split into the named parts of the provider's form ({'owner': ..., 'name': ...} for gh). Raises
+    ValueError with the provider's own message for an unknown provider, a wrong number of parts, or a part outside
+    [A-Za-z0-9_.-] (a space or a percent-encoded character is named, not reinterpreted)."""
+    if name not in REPO_FORMS:
+        raise ValueError(f"unknown provider {name!r}; use one of {', '.join(REPO_FORMS)}")
+    form = REPO_FORMS[name]
+    parts = repo.split("/") if isinstance(repo, str) else []
+    if len(parts) != len(form):
+        raise ValueError(f"repo {repo!r} is not {repo_form(name)} for the {name} provider")
+    for field, part in zip(form, parts):
+        if not _REPO_PART.fullmatch(part):
+            bad = next((ch for ch in part if not re.fullmatch(r"[A-Za-z0-9_.-]", ch)), "")
+            what = f"the character {bad!r}" if bad else "an empty part"
+            raise ValueError(f"repo {repo!r}: the {field} has {what}; {name} names it {repo_form(name)} with "
+                             f"letters, digits, '.', '_' and '-' only")
+    return dict(zip(form, parts))
 
 
 def _table():
@@ -24,11 +49,12 @@ def _table():
 
 
 def valid_repo(name, repo):
-    """True when `repo` is spelled in the provider's form, one name per `/`-separated part."""
-    form = REPO_FORMS.get(name)
-    parts = repo.split("/") if isinstance(repo, str) else []
-    return (form is not None and len(parts) == form.count("/") + 1
-            and all(_REPO_PART.fullmatch(part) for part in parts))
+    """True when `repo` is spelled in the provider's form (split_repo accepts it)."""
+    try:
+        split_repo(name, repo)
+    except ValueError:
+        return False
+    return True
 
 
 def remote_provider(remote, table=None):
@@ -40,8 +66,10 @@ def remote_provider(remote, table=None):
                  if host and any(host == item or host.endswith("." + item) for item in provider["hosts"])), None)
 
 
-# Commands that name the repository: the cron's reads and the assignments' merge and merged readback.
-REPO_COMMANDS = ("head", "checks", "base", "merge", "merged")
+# Commands that name the repository: the cron's reads and the assignments' reads, merge and readbacks.
+REPO_COMMANDS = ("head", "checks", "base", "state", "merge", "merged", "merge_state", "parents")
+# State lists an assignment receives as quoted JSON arrays.
+STATE_LISTS = ("failing", "pending", "passing", "open_state", "merged_state", "conflicted", "rejected")
 
 
 def _fill(text, fields):
@@ -51,9 +79,7 @@ def _fill(text, fields):
 
 def _repo_fields(name, repo):
     """`repo` and each part of it named by REPO_FORMS, the placeholders of the provider's commands and clone URL."""
-    if not valid_repo(name, repo):
-        raise ValueError(f"repo {repo!r} is not {REPO_FORMS.get(name, 'a known provider form')}")
-    return {"repo": repo, **dict(zip(REPO_FORMS[name].split("/"), repo.split("/")))}
+    return {"repo": repo, **split_repo(name, repo)}
 
 
 def resolve_provider(runner, configured, repo=None):
@@ -67,8 +93,11 @@ def resolve_provider(runner, configured, repo=None):
             fields = _repo_fields(name, repo)
             suffix = [_fill(part, fields) for part in selected.get("repo_args", [])]
             for key in REPO_COMMANDS:
-                selected[key] = [*selected[key], *suffix]
+                bare = key in selected.get("unqualified", [])  # a command that names the repository itself
+                selected[key] = [_fill(part, fields) for part in selected[key]] + ([] if bare else suffix)
             selected["clone_url"] = _fill(selected["clone_url"], fields)
+            selected["create"] = _fill(selected["create"], {**fields, "repo_args": shlex.join(suffix)})
+            selected["merge_body"] = _fill(selected["merge_body"], fields)
         return selected
 
     if configured:
@@ -97,11 +126,14 @@ def resolve_provider(runner, configured, repo=None):
 
 def assignment_provider(provider):
     """The `provider` variable of an assignment, from a provider resolved with its repo: shell-ready command
-    lines with the pull request left as the word `'{pr}'` for the template to fill, the check states that pass as a
-    quoted JSON array, the clone URL, and the stack skill QA uses (empty when the provider has none)."""
+    lines with the run-time words (`'{pr}'`, `'{commit}'`, `'{sha}'`, `'{body_file}'`, `'{merge_style}'`) left for the
+    template to fill, each state list as a quoted JSON array, the merge request body (empty when the merge needs
+    none), the clone URL, and the stack skill QA uses (empty when the provider has none)."""
     return {"create": provider["create"], "clone_url": shlex.quote(provider["clone_url"]),
             **{key: shlex.join(provider[key]) for key in REPO_COMMANDS},
-            "passing": shlex.quote(json.dumps(provider["passing"])), "stack_skill": provider["stack_skill"]}
+            **{key: shlex.quote(json.dumps(provider[key])) for key in STATE_LISTS},
+            "merge_body": shlex.quote(provider["merge_body"]), "base_prefix": shlex.quote(provider["base_prefix"]),
+            "stack_skill": provider["stack_skill"]}
 
 
 def _argv(provider, key, pr):
