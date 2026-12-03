@@ -385,8 +385,11 @@ def _open_prs(mode, code_root, branch_groups, budget, github_repo, heads=(), num
     return Ok(rows), _status(mode, True, truncated=truncated)
 
 
-def stack_argv(github_repo: str, number: int) -> tuple[str, ...]:
-    _repo_parts(github_repo)
+def stack_argv(github_repo: str, number: int, *, validate: bool = True) -> tuple[str, ...]:
+    """The hosted stack read. `validate=False` only names the command a rejection reports without running it
+    (github off, where the repository may be empty for a non-GitHub origin)."""
+    if validate:
+        _repo_parts(github_repo)
     return ("gh", "api", f"repos/{github_repo}/stacks/{int(number)}")
 
 
@@ -400,9 +403,11 @@ def stack_membership(mode: Literal["graphql", "rest", "off"], code_root: str | P
     The stack must be built on the configured trunk; a stack on any other base is the wrong
     stack and is refused. With a budget the read goes through the same quota gate as the PR read.
     """
-    argv = stack_argv(github_repo, number)
     if mode == "off":
+        # No read is made, so the repository is not validated: with github off it may be empty (a non-GitHub origin).
+        argv = stack_argv(github_repo, number, validate=False)
         return Err(Rejected("rejected", argv, 0, "github reads are off", "set console.github to graphql or rest"))
+    argv = stack_argv(github_repo, number)
     if budget is not None:
         result = budget.run(argv, "check the phase stack membership on GitHub", resource="core", cwd=code_root,
                             timeout_s=REQUEST_TIMEOUT_S)

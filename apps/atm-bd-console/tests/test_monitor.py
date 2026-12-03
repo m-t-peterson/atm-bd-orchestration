@@ -123,6 +123,26 @@ def test_profile_path_check_does_not_load_profile(tmp_path, monkeypatch):
     assert selected._profile_path() == tmp_path / "skill/profile.toml"
 
 
+def test_absolute_profile_path_written_by_the_installer_is_accepted(tmp_path):
+    """#512: the profile installer writes the installed manifest's absolute path; relative paths keep working."""
+    from atm_bd_console.types import Config
+
+    _lite(tmp_path)
+    absolute = (tmp_path / "skill/profile.toml").resolve()
+    _phase(tmp_path, f'profile="lite"\nprofile_path="{absolute}"\nlead="lead"\nroot="atm-phase-zz"')
+    route = monitor.route(tmp_path, monitor.MonitorArgs("console", phase="zz"), lambda _: 0, lambda *args: None)
+    assert isinstance(route.monitor, monitor.PolicyMonitor)
+    assert route.monitor._profile_path() == absolute
+    assert isinstance(route.config, Config)
+    elsewhere = tmp_path / "primary"
+    elsewhere.mkdir()
+    assert monitor.PolicyMonitor(elsewhere, "zz", {"profile": "lite", "profile_path": str(absolute)})._profile_path() == absolute
+    missing = monitor.PolicyMonitor(tmp_path, "zz", {"profile": "lite", "profile_path": str(tmp_path / "gone.toml")})
+    refusal = missing._profile_path()
+    assert isinstance(refusal, Refusal)
+    assert not isinstance(refusal, Path) and refusal.id == ErrorId.PROFILE_MISMATCH  # narrows Path | Refusal for pyright
+
+
 def test_lite_tick_snapshot_and_dry_step(tmp_path, monkeypatch, capsys):
     _lite(tmp_path)
     calls = []

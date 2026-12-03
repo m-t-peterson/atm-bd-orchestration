@@ -288,3 +288,80 @@ def test_stack_membership_defaults_to_unconfigured(tmp_path) -> None:
     loaded = load_config(tmp_path, "bh")
     assert isinstance(loaded, Ok)
     assert (loaded.value.stack_trunk, loaded.value.stack_number, loaded.value.stack_repo) == ("", None, "")
+
+
+AZURE_ORIGINS = (
+    "https://dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore",
+    "https://RadiantDev@dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore",
+    "git@ssh.dev.azure.com:v3/RadiantDev/RadiantSource/HitlCore",
+    "https://radiantdev.visualstudio.com/RadiantSource/_git/HitlCore",
+)
+
+
+def _origin(root: Path, url: str) -> None:
+    subprocess.run(("git", "-C", str(root), "remote", "set-url", "origin", url), check=True)
+
+
+@pytest.mark.parametrize("origin", AZURE_ORIGINS)
+def test_github_off_loads_a_non_github_origin_with_no_github_identity(tmp_path, origin) -> None:
+    """#512: with github off nothing reads GitHub, so an Azure DevOps origin loads; the identity is empty."""
+    _team_config(tmp_path)
+    _origin(tmp_path, origin)
+    flag = load_config(tmp_path, "bh", github="off")
+    assert isinstance(flag, Ok)
+    assert (flag.value.github, flag.value.code_root, flag.value.github_repo) == ("off", str(tmp_path), "")
+    (tmp_path / ".atm-bd" / "console.toml").write_text("[console]\ngithub = 'off'\n")
+    configured = load_config(tmp_path, "bh")
+    assert configured == flag
+
+
+@pytest.mark.parametrize("github", ["graphql", "rest"])
+def test_github_reads_still_refuse_a_non_github_origin_and_name_github_off(tmp_path, github) -> None:
+    _team_config(tmp_path)
+    _origin(tmp_path, AZURE_ORIGINS[1])
+    result = load_config(tmp_path, "bh", github=github)
+    assert isinstance(result, Err) and isinstance(result.error, ConfigInvalid)
+    assert result.error.key == "code_checkout.origin" and result.error.value == repr(AZURE_ORIGINS[1])
+    assert "GitHub repository URL" in result.error.fix and "--github off" in result.error.fix
+
+
+def test_github_off_keeps_a_github_origin_identity(tmp_path) -> None:
+    _team_config(tmp_path)
+    loaded = load_config(tmp_path, "bh", github="off")
+    assert isinstance(loaded, Ok) and loaded.value.github_repo == "example/repo"
+
+
+def _profile_phase(root: Path, extra: str = "") -> Path:
+    """The phase file as the profile installer leaves it: an absolute profile_path, repo, no plan or templates."""
+    path = root / ".atm-bd" / "phase-zz.toml"
+    path.write_text(f'profile_path = "{root / "install/profile/profile.toml"}"\n'
+                    'repo = "RadiantDev/RadiantSource/HitlCore"\nprofile = "lite"\nlead = "lite-lead"\n'
+                    f'root = "hitl-phase-zz"\n{extra}')
+    return path
+
+
+def test_profile_phase_loads_without_plan_or_templates_on_an_azure_origin(tmp_path) -> None:
+    _team_config(tmp_path)
+    _origin(tmp_path, AZURE_ORIGINS[1])
+    _profile_phase(tmp_path)
+    loaded = load_config(tmp_path, "zz", github="off")
+    assert isinstance(loaded, Ok)
+    assert (loaded.value.lead, loaded.value.team, loaded.value.code_root, loaded.value.github_repo) == (
+        "lite-lead", "atm-dev", str(tmp_path), "")
+
+
+def test_profile_phase_code_checkout_keeps_the_phase_file_rule(tmp_path) -> None:
+    _team_config(tmp_path)
+    _profile_phase(tmp_path, 'code_checkout = "/absolute/checkout"\n')
+    result = load_config(tmp_path, "zz", github="off")
+    assert isinstance(result, Err) and isinstance(result.error, ConfigInvalid)
+    assert result.error.key == "code_checkout" and "repository-relative" in result.error.fix
+
+
+def test_phase_without_a_profile_still_needs_its_templates(tmp_path) -> None:
+    _team_config(tmp_path)
+    path = tmp_path / ".atm-bd" / "phase-bh.toml"
+    path.write_text(path.read_text().split("[templates]")[0])
+    result = load_config(tmp_path, "bh", github="off")
+    assert isinstance(result, Err) and isinstance(result.error, ConfigInvalid)
+    assert result.error.key == "templates.dev"

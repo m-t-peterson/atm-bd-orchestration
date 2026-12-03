@@ -118,7 +118,8 @@ def _resolve(args, repo_root: Path) -> tuple[str, str | None, Path, str | None]:
         result = atm_bd.phase_file(str(repo_root), args.phase)
         if isinstance(result, Err):
             raise QueueFailure(f"atm-bd queues --phase {args.phase}: {error_message(asdict(result.error))}")
-        code_repo = config.code_repository(repo_root, result.value.code_checkout)
+        # Queues read beads and local git only, never the GitHub identity, so the origin may be any host.
+        code_repo = config.code_repository(repo_root, result.value.code_checkout, github=False)
         if isinstance(code_repo, Err):
             raise QueueFailure(f"atm-bd queues --phase {args.phase}: {error_message(asdict(code_repo.error))}")
         phase_path = repo_root / ".atm-bd" / f"phase-{args.phase}.toml"

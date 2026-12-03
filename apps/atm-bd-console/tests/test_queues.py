@@ -279,8 +279,8 @@ def test_phase_uses_console_phase_file_reader(monkeypatch, tmp_path: Path):
     phase_path.parent.mkdir(parents=True, exist_ok=True)
     phase_path.write_text('plan = "docs/plans/phase-bj.jsonl"\nroot = "atm-phase-bj"\nintegration_branch = "integrate/phase-bj"\ncode_checkout = "../product"\n')
     code_root = tmp_path / "../product"
-    def validate(root, checkout):
-        calls.append((str(root), checkout))
+    def validate(root, checkout, *, github):
+        calls.append((str(root), checkout, github))
         return Ok((str(code_root.resolve()), "owner/repo"))
     monkeypatch.setattr(config, "code_repository", validate)
     monkeypatch.setattr(queues.atm_bd, "phase_file", lambda repo, phase: Ok(
@@ -289,7 +289,7 @@ def test_phase_uses_console_phase_file_reader(monkeypatch, tmp_path: Path):
     args = SimpleNamespace(phase="bj", root=None, stack=False)
     result = queues.build(args, tmp_path, now=NOW, runner=run)
 
-    assert calls == [(str(tmp_path), "../product")]
+    assert calls == [(str(tmp_path), "../product", False)]
     assert result["root"] == ROOT
     assert result["integration_branch"] == "integrate/phase-bj"
     resolved = queues._resolve(args, tmp_path)
@@ -369,6 +369,25 @@ def test_phase_stack_check_uses_valid_sibling_checkout(monkeypatch, tmp_path: Pa
     assert not any(argv[:2] == ["gh", "api"] for argv, _ in validation_calls)
     assert (["git", "worktree", "list", "--porcelain"], code_root) in validation_calls
     assert ("git", "rev-parse", "--show-toplevel") in [tuple(argv) for argv, _ in validation_calls]
+
+
+def test_phase_queues_accept_a_non_github_origin(monkeypatch, tmp_path: Path):
+    """Queues never read the GitHub identity, so an Azure DevOps origin resolves with the empty identity (#512)."""
+    (tmp_path / ".atm-bd").mkdir()
+    (tmp_path / ".atm-bd" / "phase-bj.toml").write_text('integration_branch = "integrate/phase-bj"\n')
+    code_root = (tmp_path / "../azure-checkout").resolve()
+    def run(argv, fix, *, cwd=None, **kwargs):
+        if tuple(argv) == ("git", "rev-parse", "--show-toplevel"):
+            return Ok(Output(0, f"{code_root}\n"))
+        if tuple(argv) == ("git", "remote", "get-url", "origin"):
+            return Ok(Output(0, "https://org@dev.azure.com/org/project/_git/repo\n"))
+        raise AssertionError(f"unexpected validation command: {argv}")
+    monkeypatch.setattr(config.command, "run", run)
+    monkeypatch.setattr(queues.atm_bd, "phase_file", lambda repo, phase: Ok(
+        SimpleNamespace(root_id=ROOT, code_checkout="../azure-checkout")))
+    args = SimpleNamespace(phase="bj", root=None, stack=False)
+
+    assert queues._resolve(args, tmp_path) == (ROOT, "integrate/phase-bj", code_root, "")
 
 
 TRUNK = "integrate/phase-bj"

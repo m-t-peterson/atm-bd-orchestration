@@ -156,8 +156,14 @@ root. A leftover `dev_fix` key is ignored; any other unknown key is rejected.
 nonempty JSONL rows, `{"sprint": "<name>", "depends_on": ["<name>", ...]}`;
 `depends_on` is optional. An optional `code_checkout` gives a relative path to
 the code repository. That checkout, or the repository root when it is absent,
-must be a git toplevel whose `origin` is a GitHub URL; this is checked even
-with `--github off`.
+must be a git toplevel with an `origin`. With `--github graphql` or `rest` the
+origin must be a GitHub URL; with `--github off` (or `console.github = "off"`)
+nothing reads GitHub, so the origin may be on any host, Azure DevOps included.
+
+A phase file naming `profile` or `profile_path` is a profile phase (for example
+atm-bd-lite): its profile supplies the plan and templates, so only `lead`,
+`team` and the optional `code_checkout` are read here. Its `profile_path` may be
+absolute, as the profile installer writes it, or relative to the repository root.
 
 `.claude/skills/atm-beads/scripts/phase-config init --phase <x> --lead <lead>`
 creates the phase file with the six standard template paths. It needs the
