@@ -1438,8 +1438,9 @@ def _lite_install(repo: Path, version: str) -> list[str]:
 
 
 @needs_sc_compose
-def test_an_unchanged_lite_copy_this_package_distributed_is_removed(tmp_path, capsys):
+def test_an_unchanged_lite_copy_this_package_distributed_is_removed(tmp_path, monkeypatch, capsys):
     repo = make_repo(tmp_path)
+    _intercept_atm(monkeypatch, FakeAtm({"my-team": _roster("my-lead")}))
     assert run(repo, *QA)[0] == 0
     keys = _lite_install(repo, "0.21.0")
     capsys.readouterr()
@@ -1451,8 +1452,9 @@ def test_an_unchanged_lite_copy_this_package_distributed_is_removed(tmp_path, ca
 
 
 @needs_sc_compose
-def test_a_modified_lite_file_fails_the_install_untouched_and_is_backed_up_with_overwrite(tmp_path, capsys):
+def test_a_modified_lite_file_fails_the_install_untouched_and_is_backed_up_with_overwrite(tmp_path, monkeypatch, capsys):
     repo = make_repo(tmp_path)
+    _intercept_atm(monkeypatch, FakeAtm({"my-team": _roster("my-lead")}))
     assert run(repo, *QA)[0] == 0
     keys = _lite_install(repo, "0.21.0")
     (repo / keys[2]).write_text("local edit\n")
@@ -1468,8 +1470,9 @@ def test_a_modified_lite_file_fails_the_install_untouched_and_is_backed_up_with_
 
 
 @needs_sc_compose
-def test_a_failed_preflight_leaves_a_stale_lite_copy_in_place(tmp_path, capsys):
+def test_a_failed_preflight_leaves_a_stale_lite_copy_in_place(tmp_path, monkeypatch, capsys):
     repo = make_repo(tmp_path)
+    _intercept_atm(monkeypatch, FakeAtm({"my-team": _roster("my-lead")}))
     assert run(repo, *QA)[0] == 0
     _lite_install(repo, "0.21.0")
     (repo / ".claude/skills/atm-beads/SKILL.md").write_text("local edit\n")
@@ -1480,8 +1483,9 @@ def test_a_failed_preflight_leaves_a_stale_lite_copy_in_place(tmp_path, capsys):
 
 
 @needs_sc_compose
-def test_a_newer_lite_copy_belongs_to_atm_bd_and_is_kept(tmp_path, capsys):
+def test_a_newer_lite_copy_belongs_to_atm_bd_and_is_kept(tmp_path, monkeypatch, capsys):
     repo = make_repo(tmp_path)
+    _intercept_atm(monkeypatch, FakeAtm({"my-team": _roster("my-lead")}))
     assert run(repo, *QA)[0] == 0
     keys = _lite_install(repo, "0.22.0")
     (repo / keys[2]).write_text("atm-bd's own bytes\n")
