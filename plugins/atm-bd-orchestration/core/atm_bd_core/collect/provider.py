@@ -114,7 +114,8 @@ def resolve_provider(runner, configured, repo=None):
                       for part in selected.get("repo_args", [])]
             for key in REPO_COMMANDS:
                 bare = key in selected.get("unqualified", [])  # a command that names the repository itself
-                selected[key] = [_fill(part, fields) for part in selected[key]] + ([] if bare else suffix)
+                selected[key] = [_fill(part, url_fields if part.startswith("https://") else fields)
+                                 for part in selected[key]] + ([] if bare else suffix)
             selected["clone_url"] = _fill(selected["clone_url"], url_fields)
             selected["create"] = _fill(selected["create"], {**fields, "repo_args": shlex.join(suffix)})
             selected["merge_body"] = _fill(selected["merge_body"], fields)
