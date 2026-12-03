@@ -9,7 +9,8 @@ from .. import reported
 from . import atm, beads, git, provider
 
 
-def collect(phase, phase_file, ports, now, state_dir):
+def collect(phase, phase_file, ports, now, state_dir, provider_choice=None):
+    """`provider_choice`, when given, returns the tick's one resolve_provider result (provider, issue)."""
     errors = []
 
     def take(result):
@@ -51,12 +52,15 @@ def collect(phase, phase_file, ports, now, state_dir):
         layers = stack.stack.layers
         refs = [stack.trunk, *(layer.branch for layer in layers)]
         ancestry = take(git.ancestry(ports.runner, [(f"origin/{a}", f"origin/{b}") for a, b in pairwise(refs)]))
-        selected, issue = provider.resolve_provider(ports.runner, phase_file.key("provider"), phase_file.key("repo"))
+        if provider_choice is None:
+            selected, issue = provider.resolve_provider(ports.runner, phase_file.key("provider"), phase_file.key("repo"))
+        else:
+            selected, issue = provider_choice()
         if issue:
             checks = bases = None
             for kind in (FactKind.TOP_CHECKS, FactKind.PR_BASES):
                 errors.append(CollectError(kind, ["git", "remote", "get-url", "origin"], issue,
-                                           "Set provider in the phase configuration."))
+                                           "Fix provider or repo in the phase file, as the message says."))
         else:
             bases = take(provider.pr_bases(ports.runner, selected, layers))
             if layers:

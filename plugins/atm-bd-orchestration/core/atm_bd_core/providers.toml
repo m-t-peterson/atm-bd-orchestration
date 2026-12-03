@@ -1,22 +1,65 @@
+# Provider commands. The cron runs the head, checks and base argv lists; atm_bd_core.collect.provider
+# .assignment_provider renders the commands for the assignment templates. `{repo}` is the phase file's `repo`, and
+# each part of collect.provider.REPO_FORMS (owner/name, organization/project/repository) is also a placeholder,
+# filled when the provider is resolved. Run-time words stay for the template, each a whole argv element: `{pr}` a pull
+# request number, `{commit}` the head a merge is bound to, `{sha}` a commit, `{body_file}` a request body file and
+# `{merge_style}` the merge style the assigning profile passes. `create` keeps its own placeholders for the dev.
+# State lists are lowercase. A check state outside failing, pending and passing is an error, never a pass.
 [gh]
 repo_args = ["--repo", "{repo}"]
+unqualified = ["parents"]  # `gh api` names the repository in its path and takes no --repo
 base_prefix = ""
-failing = ["failure", "error", "cancelled", "timed_out", "action_required"]
+failing = ["failure", "error", "cancelled", "timed_out", "action_required", "startup_failure", "stale"]
 pending = ["pending", "queued", "in_progress", "expected", "waiting", "requested", ""]
 passing = ["success", "neutral", "skipped"]
+open_state = ["open"]
+merged_state = ["merged"]
+conflicted = ["conflicting"]
+rejected = []
 hosts = ["github.com"]
+clone_url = "https://github.com/{repo}.git"
+stack_skill = "sc-gh-stack-view"
 create = "gh pr create --base '{base}' --head '{head}' --title '{title}' --body-file '{body_file}'"
 checks = ["gh", "pr", "view", "{pr}", "--json", "statusCheckRollup", "--jq", "[.statusCheckRollup[] | .conclusion // .state // .status]"]
 base = ["gh", "pr", "view", "{pr}", "--json", "baseRefName", "--jq", ".baseRefName"]
 head = ["gh", "pr", "view", "{pr}", "--json", "headRefOid", "--jq", ".headRefOid"]
+state = ["gh", "pr", "view", "{pr}", "--json", "state", "--jq", ".state | ascii_downcase"]
+# a merge commit in the style the assignment passes ({merge_style}), bound to the head land expects
+merge = ["gh", "pr", "merge", "{pr}", "{merge_style}", "--match-head-commit", "{commit}"]
+merge_body = ""
+merged = ["gh", "pr", "view", "{pr}", "--json", "state,mergeCommit", "--jq", "select(.state == \"MERGED\") | .mergeCommit.oid // empty"]
+merge_state = ["gh", "pr", "view", "{pr}", "--json", "mergeable", "--jq", ".mergeable | ascii_downcase"]
+parents = ["gh", "api", "repos/{repo}/commits/{sha}", "--jq", "[.parents[].sha]"]
 
+# checks: the merge gate is the pull request's blocking branch-policy evaluations (PolicyEvaluationStatus: queued,
+# running, approved, rejected, broken; `policy list` omits notApplicable). Only a Build policy's rejected is a failed
+# check; another blocking policy (reviewers, comments, work items) evaluates rejected while it waits, so the query
+# reports it as waiting. No blocking policy at all is no check: land never merges such a pull request.
+# merge completes the pull request through the REST API, bound to the expected head (lastMergeSourceCommit) with an
+# explicit merge commit (noFastForward, Azure's spelling of MERGE_STYLE --merge) and no policy bypass, so nothing is
+# inherited from earlier completion options. Completion is asynchronous: `merged` prints the merge commit only once
+# the status is completed, and `merge_state` names a failed completion (conflicts, rejectedByPolicy, failure).
 [az]
+repo_args = ["--org", "https://dev.azure.com/{organization}"]
+unqualified = []
 base_prefix = "refs/heads/"
-failing = ["failed", "error"]
-pending = ["notset", "pending", "inprogress"]
-passing = ["succeeded"]
+failing = ["rejected", "broken"]
+pending = ["queued", "running", "waiting"]
+passing = ["approved"]
+open_state = ["active"]
+merged_state = ["completed"]
+conflicted = ["conflicts"]
+rejected = ["rejectedbypolicy", "failure"]
 hosts = ["dev.azure.com", "visualstudio.com"]
-create = "az repos pr create --source-branch '{head}' --target-branch '{base}' --title '{title}' --description @{body_file} --output json"
-checks = ["az", "repos", "pr", "status", "list", "--id", "{pr}", "--query", "[].state", "--output", "json"]
+clone_url = "https://dev.azure.com/{organization}/{project}/_git/{repository}"
+stack_skill = ""
+create = "az repos pr create --source-branch '{head}' --target-branch '{base}' --title '{title}' --description @{body_file} --output json {repo_args}"
+checks = ["az", "repos", "pr", "policy", "list", "--id", "{pr}", "--query", "map(&((configuration.type.displayName == 'Build' || status != 'rejected') && status || 'waiting'), [?configuration.isBlocking])", "--output", "json"]
 base = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "targetRefName", "--output", "tsv"]
 head = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "lastMergeSourceCommit.commitId", "--output", "tsv"]
+state = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "status", "--output", "tsv"]
+merge = ["az", "devops", "invoke", "--area", "git", "--resource", "pullRequests", "--route-parameters", "project={project}", "repositoryId={repository}", "pullRequestId={pr}", "--http-method", "PATCH", "--in-file", "{body_file}", "--api-version", "7.1", "--output", "none"]
+merge_body = "{\"status\": \"completed\", \"lastMergeSourceCommit\": {\"commitId\": \"{commit}\"}, \"completionOptions\": {\"mergeStrategy\": \"noFastForward\", \"bypassPolicy\": false, \"deleteSourceBranch\": false}}"
+merged = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "status == `\"completed\"` && lastMergeCommit.commitId || `\"\"`", "--output", "tsv"]
+merge_state = ["az", "repos", "pr", "show", "--id", "{pr}", "--query", "mergeStatus", "--output", "tsv"]
+parents = ["az", "devops", "invoke", "--area", "git", "--resource", "commits", "--route-parameters", "project={project}", "repositoryId={repository}", "commitId={sha}", "--api-version", "7.1", "--query", "parents", "--output", "json"]

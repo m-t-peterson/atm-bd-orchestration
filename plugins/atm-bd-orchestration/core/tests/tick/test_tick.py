@@ -1,5 +1,6 @@
 """bo-12 acceptance: one tick with the contract's lite cron script against fake PhaseFacts."""
 import json
+import shlex
 import subprocess
 import tomllib
 from collections import deque
@@ -8,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from atm_bd_core.execute import RETRY_LIMIT, Executor, Ledger
-from atm_bd_core.collect.provider import resolve_provider
+from atm_bd_core.collect.provider import assignment_provider, resolve_provider
 from atm_bd_core.tick import tick
 from atm_bd_types import Assign, CollectError, ErrorId, FactKind, Notify, PhaseFacts, Refusal, Report, TaskFact, TaskState
 from atm_bd_core import Decision, OutcomeKind, Ports, TickResult
@@ -42,8 +43,11 @@ def test_released_qa_bead_is_assigned_once_and_deduped_next_tick(tmp_path):
     assert argv == ["env", f"ATM_IDENTITY={LEAD}", "atm", "task", "assign", f"{QA}@test-team", "--as", LEAD,
                     "--task-id",
                     "tst-1.qa", "--template", template, "--vars", "-"]
+    provider, issue = resolve_provider(Runner(), "gh", "owner/repo")
+    assert provider is not None and issue is None
     assert json.loads(stdin) == {"task_id": "tst-1.qa", "phase": "bo", "profile": "lite", "repo": "owner/repo",
-                                 "pr_number": 42, "branch": "branch-tst-1.qa", "commit": "a" * 40}
+                                 "pr_number": 42, "branch": "branch-tst-1.qa", "commit": "a" * 40,
+                                 "provider": assignment_provider(provider)}
     assert first.view.actions[0].outcome == OutcomeKind.SENT
 
     second = run(tmp_path, runner, collector)
@@ -52,10 +56,14 @@ def test_released_qa_bead_is_assigned_once_and_deduped_next_tick(tmp_path):
     assert state(tmp_path)["sent"] == ["assign:tst-1.qa"]
 
 
-@pytest.mark.parametrize("provider_name", ["gh", "az"])
-def test_dev_assignment_renders_provider_command_from_real_table(tmp_path, provider_name):
+@pytest.mark.parametrize(("provider_name", "repo", "clone"), [
+    ("gh", "owner/repo", "https://github.com/owner/repo.git"),
+    ("az", "contoso/Fabrikam/web", "https://dev.azure.com/contoso/Fabrikam/_git/web"),
+])
+def test_dev_assignment_renders_provider_command_from_real_table(tmp_path, monkeypatch, provider_name, repo, clone):
+    monkeypatch.setenv("ATM_TEAM", "test-team")
     make_profile(tmp_path)
-    make_primary(tmp_path, provider=provider_name)
+    make_primary(tmp_path, provider=provider_name, repo=repo)
     runner, collector = Runner(), Collector([dev_bead()])
     result = run(tmp_path, runner, collector)
     assert len(result.decision.actions) == 1
@@ -63,12 +71,15 @@ def test_dev_assignment_renders_provider_command_from_real_table(tmp_path, provi
     argv, stdin = runner.calls[0]
     assert stdin is not None
     variables = json.loads(stdin)
-    provider, issue = resolve_provider(runner, provider_name)
+    provider, issue = resolve_provider(runner, provider_name, repo)
     assert provider is not None and issue is None
-    assert variables["provider"] == {"create": provider["create"]}
+    assert variables["provider"] == assignment_provider(provider)
     assert variables["task_id"] == "tst-1.dev"
     table = tomllib.loads((Path(__file__).resolve().parents[2] / "atm_bd_core" / "providers.toml").read_text())
-    assert variables["provider"]["create"] == table[provider_name]["create"]
+    # create is the table's command with the provider's repository arguments filled in (az: --org)
+    assert variables["provider"]["create"] == table[provider_name]["create"].replace(
+        "{repo_args}", shlex.join(provider["repo_args"] and [arg.replace("{organization}", repo.split("/")[0])
+                                                             for arg in provider["repo_args"]]))
 
     template = Path(argv[argv.index("--template") + 1])
     var_file = tmp_path / "assignment-vars.json"
@@ -83,8 +94,44 @@ def test_dev_assignment_renders_provider_command_from_real_table(tmp_path, provi
                .replace("'{body_file}'", "<scratch>/tst-1.dev-pr-body.md")
                .replace("{body_file}", "<scratch>/tst-1.dev-pr-body.md"))
     assert command in rendered
-    if provider_name == "az":
-        assert "gh pr create" not in rendered
+    # The clone URL the assignment carries; rendering it into the lite dev template is atm-bd-lite's own test (its
+    # templates ship with atm-bd), since this package's lite-profile fixture is a frozen copy.
+    assert variables["provider"]["clone_url"] == clone
+
+
+def test_the_default_collector_and_the_assignments_share_one_provider_resolve(tmp_path, monkeypatch):
+    import atm_bd_core.tick as tick_module
+
+    monkeypatch.setenv("ATM_TEAM", "test-team")
+    make_profile(tmp_path)
+    make_primary(tmp_path, provider="az", repo="contoso/Fabrikam/web")
+    resolves, seen = [], []
+    real = tick_module.resolve_provider
+    def counted(*args):
+        resolves.append(args[1:])
+        return real(*args)
+    fake = Collector([dev_bead()])
+    def collect(phase, phase_file, ports, now, state_dir, provider_choice=None):  # the real collect's signature
+        assert provider_choice is not None  # the tick hands the default collector its one resolve
+        seen.extend([provider_choice(), provider_choice()])  # the collector's provider reads
+        return fake(phase, phase_file, ports, now, state_dir)
+    monkeypatch.setattr(tick_module, "resolve_provider", counted)
+    monkeypatch.setattr(tick_module, "collect", collect)
+    result = tick(tmp_path / "skill" / "profile.toml", "bo", tmp_path / "primary", ports=ports(Runner()), now=NOW)
+    assert isinstance(result, TickResult) and len(result.decision.actions) == 1
+    assert resolves == [("az", "contoso/Fabrikam/web")]  # once, for the collector and the assignment
+    assert seen[0] == seen[1] and seen[0][0] is not None
+
+
+def test_unresolved_provider_is_read_once_and_assignments_go_without_it(tmp_path):
+    make_profile(tmp_path)
+    make_primary(tmp_path, provider=None)
+    runner = Runner()
+    run(tmp_path, runner, Collector([qa_bead("tst-1.qa"), qa_bead("tst-2.qa")]))
+    assert [argv for argv, _ in runner.calls[:1]] == [["git", "remote", "get-url", "origin"]]
+    assigned = [json.loads(stdin or "") for _, stdin in runner.calls[1:]]
+    assert [item["task_id"] for item in assigned] == ["tst-1.qa", "tst-2.qa"]
+    assert all("provider" not in item for item in assigned)
 
 
 def test_completed_assign_is_persisted_before_a_later_command_raises(tmp_path):
@@ -133,7 +180,7 @@ def test_degraded_ready_facts_preserve_sent_keys_and_failure_counts(tmp_path):
     assert before["sent"] == ["assign:tst-1.qa"]
     assert before["failures"]["assign:tst-2.qa"]["attempts"] == 1
 
-    def degraded(phase, phase_file, ports, now, state_dir):
+    def degraded(phase, phase_file, ports, now, state_dir, provider_choice=None):
         error = CollectError(FactKind.READY, [], "read failed", "retry")
         return PhaseFacts(phase, now, phase_file, reported_keys=[], ready=None, errors=[error])
 
@@ -160,10 +207,10 @@ def test_tick_drains_before_collection_and_reports_escalated_race(tmp_path):
 
     collector = Collector()
 
-    def collect_after_drain(*args):
+    def collect_after_drain(*args, **kwargs):
         assert events == ["drain"]
         events.append("collect")
-        return collector(*args)
+        return collector(*args, **kwargs)
 
     runner = Runner()
     result = tick(tmp_path / "skill/profile.toml", "bo", tmp_path / "primary", ports=Ports(runner, Cache()),

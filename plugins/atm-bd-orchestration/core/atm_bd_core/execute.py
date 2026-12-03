@@ -107,7 +107,8 @@ def dedupe(actions: list[Action], reported_keys: list[str] | None, ledger: Ledge
 
 @dataclass(frozen=True)
 class Executor:
-    """Runs decided actions through the CommandRunner. `lead` receives Reports; paths resolve under `root`.
+    """Runs decided actions through the CommandRunner. `lead` receives Reports; paths resolve under `root`;
+    `provider`, when set, is every Assign's `provider` variable (collect.provider.assignment_provider).
 
     Assigns run as the phase lead (`--as <lead>`); sends run as `tool_identity` (member@team) via the environment."""
 
@@ -116,15 +117,15 @@ class Executor:
     root: Path
     lead: str
     notify_template: str
-    provider_create: str | None = None
+    provider: dict[str, str] | None = None
     tool_identity: str = "atm-bd@tool"
 
     def argv(self, action: Action) -> tuple[list[str], str]:
         if isinstance(action, Assign):
             variables: dict[str, object] = {"task_id": action.vars.task_id, "phase": action.vars.phase,
                                             "profile": action.vars.profile}
-            if Path(action.template).name == "dev.xml.j2" and self.provider_create:
-                variables["provider"] = {"create": self.provider_create}
+            if self.provider is not None:
+                variables["provider"] = dict(self.provider)
             if (review := action.vars.review) is not None:
                 variables.update(repo=review.repo, pr_number=review.pr_number, branch=review.branch,
                                  commit=review.commit)

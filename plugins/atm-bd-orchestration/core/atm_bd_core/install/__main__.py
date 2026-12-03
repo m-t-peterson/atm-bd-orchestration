@@ -13,6 +13,7 @@ from pathlib import Path
 
 from atm_bd_types import Refusal
 
+from atm_bd_core.collect import provider as providers
 from atm_bd_core.profile import LoadedProfile, load_profile
 
 
@@ -50,9 +51,34 @@ def _rewrite(path: Path, transform: Callable[[str], str], *, missing_ok: bool = 
         temp.unlink(missing_ok=True)
 
 
+def phase_provider(primary: Path, phase: str) -> str:
+    """The phase's provider as the tick resolves it: the phase file's `provider`, else the one whose hosts
+    match the primary checkout's origin."""
+    path = primary / ".atm-bd" / f"phase-{phase}.toml"
+    configured = tomllib.loads(path.read_text(encoding="utf-8")).get("provider")
+    if configured:
+        if configured not in providers.REPO_FORMS:
+            raise ValueError(f"unknown provider {configured!r} in {path}; use one of {', '.join(providers.REPO_FORMS)}")
+        return configured
+    try:
+        origin = subprocess.run(["git", "-C", str(primary), "remote", "get-url", "origin"], check=True,
+                                capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"cannot read the origin of {primary} ({error}); add the origin, "
+                         f"or set provider in {path}") from error
+    name = providers.remote_provider(origin)
+    if name is None:
+        raise ValueError(f"origin {origin!r} of {primary} matches no provider; set provider in {path}")
+    return name
+
+
 def set_repo(primary: Path, phase: str, repo: str) -> None:
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
-        raise ValueError("--repo must be owner/name")
+    name = phase_provider(primary, phase)
+    try:
+        providers.split_repo(name, repo)  # REPO_FORMS is the one owner of each provider's repo form
+    except ValueError as error:
+        raise ValueError(f"--repo must be {providers.repo_form(name)} for the {name} provider, got {repo!r}: {error}") \
+            from error
     path = primary / ".atm-bd" / f"phase-{phase}.toml"
 
     def transform(source: str) -> str:
@@ -211,7 +237,8 @@ def main() -> None:
     parser.add_argument("primary", type=Path)
     parser.add_argument("phase")
     parser.add_argument("--checkout", required=True, type=Path)
-    parser.add_argument("--repo", required=True, help="provider repository in owner/name form")
+    parser.add_argument("--repo", required=True, help="provider repository: owner/name on GitHub, "
+                        "organization/project/repository on Azure DevOps")
     parser.add_argument("--cron", default="0 * * * * *")
     args = parser.parse_args()
     install(args.profile.resolve(), args.primary, args.phase, args.checkout.resolve(), args.cron, args.repo)

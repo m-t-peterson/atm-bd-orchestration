@@ -5,6 +5,7 @@ The plug-in decides every meaningful state change; this module only loads, colle
 """
 from __future__ import annotations
 
+import functools
 import subprocess
 import time
 import os
@@ -17,7 +18,7 @@ from atm_bd_core import (ActionKind, ActionOutcome, CommandResult, Decision, Pha
                                 ViewAction, ViewSprint, ViewStep, ViewTask)
 
 from .collect import collect
-from .collect.provider import resolve_provider
+from .collect.provider import assignment_provider, resolve_provider
 from .execute import Executor, Ledger, action_key, dedupe
 from .profile import load_cron, load_policy, load_profile
 from .store import CacheStore, PhaseFilesCli
@@ -51,7 +52,7 @@ def default_ports(phase: str, identity: str) -> Ports | Refusal:
 
 
 def tick(profile_path: Path, phase: str, primary: Path, *, ports: Ports | None = None, now: int | None = None,
-         dry_run: bool = False, collector: Collector = collect, tool_identity: str = "atm-bd@tool") -> TickResult | Refusal:
+         dry_run: bool = False, collector: Collector | None = None, tool_identity: str = "atm-bd@tool") -> TickResult | Refusal:
     """One tick. Refuses before any read when the profile, policy, cron script or phase file does not load."""
     loaded = load_profile(profile_path)
     if isinstance(loaded, Refusal):
@@ -80,7 +81,11 @@ def tick(profile_path: Path, phase: str, primary: Path, *, ports: Ports | None =
             escalations = cast(list[dict[str, Any]], drain())
         except Exception as exc:
             return Refusal(ErrorId.CACHE_UNAVAILABLE, phase=phase, reason=f"journal drain failed: {exc}")
-    facts = collector(phase, phase_file, resolved, int(time.time()) if now is None else now, state_dir)
+    # the provider is resolved at most once per tick, when first needed: the collector's provider reads and every
+    # assignment use this one result
+    choose = functools.cache(lambda: resolve_provider(resolved.runner, phase_file.key("provider"), phase_file.key("repo")))
+    collect_facts = collector or functools.partial(collect, provider_choice=choose)
+    facts = collect_facts(phase, phase_file, resolved, int(time.time()) if now is None else now, state_dir)
     decided: list[Action] = []
     if cron is not None:
         try:
@@ -93,16 +98,13 @@ def tick(profile_path: Path, phase: str, primary: Path, *, ports: Ports | None =
         decided.append(Report(f"cache:escalation:{item['seq']}", "cache", item["bead"], f"{error}: {reason}"))
     reported = None if facts.reported_keys is None else list(facts.reported_keys)
     decision = dedupe(decided, reported, ledger)
-    provider_create = None
-    dev_template = policy.params.text("dev_template")
-    if any(isinstance(action, Assign) and action.template == dev_template for action in decision.actions):
-        selected_provider, _issue = resolve_provider(
-            resolved.runner, phase_file.key("provider"), phase_file.key("repo"))
+    provider_vars = None
+    if phase_file.key("repo") and any(isinstance(action, Assign) for action in decision.actions):
+        selected_provider, _issue = choose()  # a bad repo or provider is a collect error with the provider's message
         if selected_provider is not None:
-            command = selected_provider.get("create")
-            provider_create = command if isinstance(command, str) and command else None
+            provider_vars = assignment_provider(selected_provider)
     executor = Executor(resolved.runner, state_dir, loaded.root, phase_file.lead, policy.notify_template,
-                        provider_create, tool_identity)
+                        provider_vars, tool_identity)
     outcomes = executor.run(decision, decided, reported, ledger, dry_run, facts_complete=not facts.errors)
     delivered = {action_key(o.action) for o in outcomes if o.kind.name == "SENT"}
     for item in escalations:

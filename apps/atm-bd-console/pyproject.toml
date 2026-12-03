@@ -22,7 +22,7 @@ Issues = "https://github.com/randlee/atm-bd-orchestration/issues"
 atm-bd = "atm_bd_console.cli:main"
 
 [dependency-groups]
-dev = ["pytest", "ruff", "pyright", "hatchling==1.31.0", "atm-bd-types", "atm-bd-core"]
+dev = ["pytest", "ruff", "pyright", "jmespath", "hatchling==1.31.0", "atm-bd-types", "atm-bd-core"]
 
 [build-system]
 requires = ["hatchling==1.31.0", "sc-sha>=1.7.0,<2"]

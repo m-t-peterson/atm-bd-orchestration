@@ -18,10 +18,19 @@ ROOT = Path(__file__).resolve().parents[5]
 PROFILE = ROOT / "plugins/atm-bd-orchestration/core/tests/fixtures/lite-profile/profile.toml"
 
 
+GITHUB_ORIGIN = "https://github.com/owner/repo.git"
+
+
+def origin_argv(primary):
+    return ["git", "-C", str(primary), "remote", "get-url", "origin"]
+
+
 def list_response(argv, calls, tmp_path):
-    """Produce the bare-array shape returned by ATM's hook/cron list commands."""
+    """Produce the bare-array shape returned by ATM's hook/cron list commands, and a GitHub origin."""
     target = tmp_path / ".atm-bd/install/sample"
     phase = "sample"
+    if argv == origin_argv(tmp_path):
+        return SimpleNamespace(stdout=GITHUB_ORIGIN + "\n")
     if argv[:3] == ["atm", "hook", "list"]:
         rows = [{"team": "test-team", "phase": phase, "hook": hook,
                  "module_path": str(target / f"{hook}.py"), "cwd": str(tmp_path),
@@ -126,6 +135,7 @@ def test_failed_cache_initialization_does_not_register_hooks(tmp_path, monkeypat
         calls.append(argv)
         if argv[1:3] == ["-m", "atm_bd_core.install.sync"]:
             raise subprocess.CalledProcessError(1, argv)
+        return list_response(argv, calls, tmp_path)
 
     monkeypatch.setattr(installer.subprocess, "run", run)
     with pytest.raises(subprocess.CalledProcessError):
@@ -164,6 +174,109 @@ def test_missing_repo_flag_refuses(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         installer.main()
     assert "--repo" in capsys.readouterr().err
+
+
+AZURE_ORIGINS = (
+    "https://dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore",
+    "https://RadiantDev@dev.azure.com/RadiantDev/RadiantSource/_git/HitlCore",
+    "git@ssh.dev.azure.com:v3/RadiantDev/RadiantSource/HitlCore",
+    "https://radiantdev.visualstudio.com/RadiantSource/_git/HitlCore",
+)
+GITHUB_ORIGINS = (GITHUB_ORIGIN, "git@github.com:owner/repo.git", "ssh://git@github.com/owner/repo.git")
+PHASE_TEXT = 'profile = "lite"\nlead = "lead"\n'
+
+
+def _repo_phase(tmp_path, text=PHASE_TEXT):
+    phase_dir = tmp_path / ".atm-bd"
+    phase_dir.mkdir()
+    path = phase_dir / "phase-sample.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _origin(monkeypatch, tmp_path, origin, calls=None):
+    def run(argv, **kwargs):
+        assert argv == origin_argv(tmp_path) and kwargs == {"check": True, "capture_output": True, "text": True}
+        if calls is not None:
+            calls.append(argv)
+        if isinstance(origin, BaseException):
+            raise origin
+        return SimpleNamespace(stdout=origin + "\n")
+    monkeypatch.setattr(installer.subprocess, "run", run)
+
+
+@pytest.mark.parametrize(("origins", "repo"), [
+    (GITHUB_ORIGINS, "owner/repo"), (GITHUB_ORIGINS, "Some.Org_1/repo-name.js"),
+    (AZURE_ORIGINS, "RadiantDev/RadiantSource/HitlCore"), (AZURE_ORIGINS, "org-1/Project.Name/repo_2"),
+    (AZURE_ORIGINS, "org/My Project/repo"), (AZURE_ORIGINS, "org/My  Project/repo"),
+])
+def test_repo_is_accepted_in_the_origin_providers_form(tmp_path, monkeypatch, origins, repo):
+    """#512: --repo is owner/name on GitHub and organization/project/repository on Azure DevOps."""
+    path = _repo_phase(tmp_path)
+    for origin in origins:
+        _origin(monkeypatch, tmp_path, origin)
+        installer.set_repo(tmp_path, "sample", repo)
+        assert tomllib.loads(path.read_text(encoding="utf-8")) == {"repo": repo, "profile": "lite", "lead": "lead"}
+
+
+@pytest.mark.parametrize(("origins", "provider", "repo"), [
+    (GITHUB_ORIGINS, "gh", "RadiantDev/RadiantSource/HitlCore"), (GITHUB_ORIGINS, "gh", "owner"),
+    (GITHUB_ORIGINS, "gh", "owner/"), (GITHUB_ORIGINS, "gh", "owner/re po"), (GITHUB_ORIGINS, "gh", ""),
+    (AZURE_ORIGINS, "az", "RadiantSource/HitlCore"), (AZURE_ORIGINS, "az", "org/project/_git/repo"),
+    (AZURE_ORIGINS, "az", "org//repo"), (AZURE_ORIGINS, "az", "org/ My Project/repo"),
+    (AZURE_ORIGINS, "az", "org/My%20Project/repo"), (AZURE_ORIGINS, "az", "org/My Project/repo "),
+    (AZURE_ORIGINS, "az", "https://dev.azure.com/org/project/_git/repo"),
+])
+def test_repo_in_another_form_is_refused_before_the_phase_file_changes(tmp_path, monkeypatch, origins, provider,
+                                                                      repo):
+    path = _repo_phase(tmp_path)
+    form = {"gh": "owner/name", "az": "organization/project/repository"}[provider]
+    for origin in origins:
+        _origin(monkeypatch, tmp_path, origin)
+        with pytest.raises(ValueError, match=f"--repo must be {form} for the {provider} provider"):
+            installer.set_repo(tmp_path, "sample", repo)
+        assert path.read_text(encoding="utf-8") == PHASE_TEXT
+
+
+@pytest.mark.parametrize(("provider", "repo", "other"), [
+    ("az", "RadiantDev/RadiantSource/HitlCore", GITHUB_ORIGIN), ("gh", "owner/repo", AZURE_ORIGINS[0]),
+])
+def test_phase_provider_key_selects_the_form_without_reading_origin(tmp_path, monkeypatch, provider, repo, other):
+    """The phase file's provider wins over the origin, as in the tick (resolve_provider)."""
+    path = _repo_phase(tmp_path, f'provider = "{provider}"\n' + PHASE_TEXT)
+    monkeypatch.setattr(installer.subprocess, "run", lambda *args, **kwargs: pytest.fail("origin must not be read"))
+    installer.set_repo(tmp_path, "sample", repo)
+    assert tomllib.loads(path.read_text(encoding="utf-8"))["repo"] == repo
+    wrong = "owner/repo" if provider == "az" else repo + "/extra"
+    with pytest.raises(ValueError, match=f"for the {provider} provider"):
+        installer.set_repo(tmp_path, "sample", wrong)
+
+
+@pytest.mark.parametrize(("phase_text", "origin", "message"), [
+    ('provider = "gitlab"\n' + PHASE_TEXT, None, "unknown provider 'gitlab'"),
+    (PHASE_TEXT, "https://gitlab.example/group/project.git", "matches no provider; set provider in"),
+    (PHASE_TEXT, subprocess.CalledProcessError(2, ["git"]), "cannot read the origin of .*set provider in"),
+])
+def test_unresolvable_provider_is_refused_with_the_fix(tmp_path, monkeypatch, phase_text, origin, message):
+    path = _repo_phase(tmp_path, phase_text)
+    if origin is None:
+        monkeypatch.setattr(installer.subprocess, "run", lambda *args, **kwargs: pytest.fail("origin must not be read"))
+    else:
+        _origin(monkeypatch, tmp_path, origin)
+    with pytest.raises(ValueError, match=message):
+        installer.set_repo(tmp_path, "sample", "owner/repo")
+    assert path.read_text(encoding="utf-8") == phase_text
+
+
+def test_azure_install_records_the_three_part_repo(tmp_path, monkeypatch):
+    path = _repo_phase(tmp_path)
+    def run(argv, **kwargs):
+        if argv == origin_argv(tmp_path):
+            return SimpleNamespace(stdout=AZURE_ORIGINS[1] + "\n")
+        return list_response(argv, [], tmp_path)
+    monkeypatch.setattr(installer.subprocess, "run", run)
+    installer.install(PROFILE, tmp_path, "sample", ROOT, "0 * * * * *", "RadiantDev/RadiantSource/HitlCore")
+    assert tomllib.loads(path.read_text(encoding="utf-8"))["repo"] == "RadiantDev/RadiantSource/HitlCore"
 
 
 def test_cron_tick_passes_profile_phase_and_primary(monkeypatch, tmp_path):
