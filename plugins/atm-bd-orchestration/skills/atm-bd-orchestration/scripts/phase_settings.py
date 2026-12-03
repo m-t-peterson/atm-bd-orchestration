@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.9.0"]
+# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.9.0", "sc-composer-beads>=1.9.0"]
 # ///
 """Repository and phase settings used by atm-bd tools for their own calls."""
 from __future__ import annotations

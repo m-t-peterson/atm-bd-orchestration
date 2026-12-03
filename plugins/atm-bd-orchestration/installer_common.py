@@ -92,7 +92,7 @@ SCRIPT_HEADER = (
     "#!/usr/bin/env -S uv run --script\n"
     "# /// script\n"
     '# requires-python = ">=3.11"\n'
-    '# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.9.0"]\n'
+    '# dependencies = ["pydantic>=2", "pyyaml", "sc-compose>=1.9.0", "sc-composer-beads>=1.9.0"]\n'
     "# ///\n"
 )
 """The first lines of every executable script. `uv run --script` gives each run Python 3.11 with the

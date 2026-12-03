@@ -1,8 +1,8 @@
 """Fixed-input tests of bead-groups' requests, plans and receipt handling.
 
-The external attach engine owns graph mutation and idempotency. These tests
-check its caller's contract, not a second implementation of that engine.
-No database, executable, port or process is needed.
+The external attach engine owns graph mutation and idempotency. PourPlanTests
+check its caller's contract with fixed inputs and no process; RealAttachTests
+run the real sc-compose attach API against a real embedded-bd workspace.
 """
 from __future__ import annotations
 
@@ -12,8 +12,10 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
-from types import SimpleNamespace
+import shutil
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -77,22 +79,6 @@ class PlanFixture:
         template.write_text(source.replace("{{{", "{{").replace("}}}", "}}"))
         return tomllib.loads(sc_render.render(template, target["compose"]))
 
-    def receipt(self, graph=None, error=None):
-        payload = {"outcome": "succeeded", "graph": graph or {
-            "ids": {step: f"t-x-1.group-{step}" for step in ("dev", "sanity", "qa")}, "nodes": [], "edges": []}}
-        if error:
-            payload = {"outcome": "failed", "error": error}
-        return SimpleNamespace(returncode=2 if error else 0, stdout=json.dumps({"payload": payload}), stderr="")
-
-    def invoke(self, target, receipt, *, preview=False):
-        template = self.root / "formula.toml.j2"
-        template.write_text("fixed template input")
-        with (patch.object(groups.bead_formulas, "template", return_value=template),
-              patch.object(groups.subprocess, "run", return_value=receipt) as command):
-            attachment = self.runner.pour(target, preview=preview)
-        argv = command.call_args.args[0]
-        request = json.loads(Path(argv[argv.index("--request") + 1]).read_text())
-        return attachment, request, command
 
 
 def assert_close_fields(case, steps, parent, ref, work):
@@ -180,121 +166,6 @@ class PourPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(sc_render.RenderError, "extra"):
             self.fixture.formula(target)
 
-    def test_attach_request_preserves_created_existing_and_interrupted_receipts(self):
-        target = self.runner.sprint_target(self.sprint)
-        original = deepcopy(self.fixture.rows)
-        ids = {step: f"{self.sprint}.group-{step}" for step in ("dev", "sanity", "qa")}
-        for actions in (("created",) * 3, ("existing",) * 3, ("existing", "existing", "created")):
-            with self.subTest(actions=actions):
-                graph = {"ids": ids, "nodes": [{"id": ids[step], "action": action} for step, action in zip(ids, actions)],
-                         "edges": [{"from": ids["qa"], "to": ids["dev"], "type": "validates", "action": "existing"}]}
-                before = deepcopy(graph)
-                attachment, request, command = self.fixture.invoke(target, self.fixture.receipt(graph))
-                self.assertEqual(attachment["nodes"], before["nodes"])
-                self.assertEqual(attachment["edges"], before["edges"])
-                self.assertEqual(request["parent"], self.sprint)
-                self.assertEqual(request["ref"], "group")
-                self.assertEqual(request["operation"], "attach")
-                self.assertEqual(request["pour_authorization"], "CreatePersistentBeads")
-                self.assertEqual(request["compose_variables"], target["compose"])
-                self.assertEqual(request["bead_variables"], {})
-                self.assertEqual(command.call_count, 1)
-                self.runner.bd.run.assert_not_called()
-                self.assertEqual(self.fixture.rows, original)
-
-    def test_main_checks_json_plan_before_applying_and_keeps_only_missing_create(self):
-        import bead_schema
-        target = self.runner.sprint_target(self.sprint)
-        ids = {step: f"{self.sprint}.group-{step}" for step in ("dev", "sanity", "qa")}
-        plan = self.fixture.root / "interrupted-plan.json"
-        missing = {"id": ids["qa"], "metadata": {"checked_bead": ids["dev"]}}
-        plan.write_text(json.dumps({"nodes": [missing]}))
-        preview = {"ids": ids, "plan_path": str(plan), "edges": [], "nodes": [
-            {"id": ids["dev"], "action": "existing"}, {"id": ids["sanity"], "action": "existing"},
-            {"id": ids["qa"], "action": "create"}]}
-        applied = deepcopy(preview)
-        applied["nodes"][-1]["action"] = "created"
-        template = self.fixture.root / "template.toml.j2"
-        template.write_text("fixed input")
-        events = []
-
-        def respond(argv, **kwargs):
-            operation = json.loads(Path(argv[argv.index("--request") + 1]).read_text())["operation"]
-            events.append(operation)
-            return self.fixture.receipt(preview if operation == "preview_attach" else applied)
-
-        def validate(rows):
-            events.append("validate")
-            self.assertEqual(rows, [missing])
-            return []
-
-        with (patch.object(groups, "Run", return_value=self.runner),
-              patch.object(groups.repo_config, "repo_root", return_value=self.fixture.root),
-              patch.object(groups.bead_formulas, "template", return_value=template),
-              patch.object(groups.subprocess, "run", side_effect=respond),
-              patch.object(bead_schema, "load_phase", return_value=[]),
-              patch.object(bead_schema, "validate_phase", side_effect=validate),
-              redirect_stdout(io.StringIO()) as output):
-            code = groups.main(["--json", "--sprint", self.sprint])
-        self.assertEqual(code, 0)
-        self.assertEqual(events, ["preview_attach", "validate", "attach"])
-        self.assertEqual(json.loads(output.getvalue())["targets"][0]["nodes"], applied["nodes"])
-        self.assertEqual(json.loads(plan.read_text())["nodes"], [missing])
-        self.assertEqual(target["compose"]["parent"], self.sprint)
-        self.runner.bd.run.assert_not_called()
-
-    def test_unsupplied_variable_receipt_is_refused_with_template_and_variable(self):
-        target = self.runner.sprint_target(self.sprint)
-        error = {"code": "BEADS_RENDER_FAILED", "message": "sprint-group.formula.toml.j2: undefined variable: extra"}
-        with self.assertRaises(groups.TargetError) as caught:
-            self.fixture.invoke(target, self.fixture.receipt(error=error))
-        self.assertEqual(caught.exception.code, error["code"])
-        self.assertIn(error["message"], str(caught.exception))
-        self.runner.bd.run.assert_not_called()
-
-    def test_real_schema_rejects_stripped_rendered_sanity_before_any_attach(self):
-        import bead_schema
-        target = self.runner.sprint_target(self.sprint)
-        ids = {step: f"{self.sprint}.group-{step}" for step in ("dev", "sanity", "qa")}
-        template = SCRIPTS.parents[1] / "atm-beads/templates/dev-sanity-bead.json.j2"
-        values = {**target["compose"], "id": ids["sanity"], "dev_bead": ids["dev"], "qa_bead": ids["qa"],
-                  "sprint_bead": self.sprint}
-        rendered = json.loads(sc_render.render(template, values))
-        self.assertEqual(bead_schema.validate_phase([rendered]), [])
-        del rendered["metadata"]["branch"]
-        self.assertTrue(any(problem.startswith(f"{ids['sanity']}: branch:")
-                            for problem in bead_schema.validate_phase([rendered])))
-        plan = self.fixture.root / "stripped-sanity-plan.json"
-        plan.write_text(json.dumps({"nodes": [rendered]}))
-        graph = {"ids": ids, "plan_path": str(plan), "edges": [],
-                 "nodes": [{"id": ids["sanity"], "action": "create"}]}
-        formula = self.fixture.root / "template.toml.j2"
-        formula.write_text("fixed transport input")
-        for mode in ([], ["--validate"]):
-            with self.subTest(mode=mode):
-                requests = []
-
-                def respond(argv, **kwargs):
-                    request = json.loads(Path(argv[argv.index("--request") + 1]).read_text())
-                    requests.append(request)
-                    return self.fixture.receipt(graph)
-
-                with (patch.object(groups, "Run", return_value=self.runner),
-                      patch.object(groups.repo_config, "repo_root", return_value=self.fixture.root),
-                      patch.object(groups.bead_formulas, "template", return_value=formula),
-                      patch.object(groups.subprocess, "run", side_effect=respond),
-                      patch.object(bead_schema, "load_phase", return_value=[]),
-                      redirect_stdout(io.StringIO()) as output):
-                    code = groups.main(["--json", "--sprint", self.sprint, *mode])
-                report = json.loads(output.getvalue())
-                self.assertEqual(code, groups.PROBLEMS)
-                self.assertTrue(report["schema_problems"])
-                self.assertTrue(any(problem.startswith(f"{ids['sanity']}: branch:")
-                                    for problem in report["targets"][0]["problems"]))
-                self.assertEqual([request["operation"] for request in requests], ["preview_attach"])
-                self.assertTrue(all("pour_authorization" not in request for request in requests))
-                self.runner.bd.run.assert_not_called()
-
     def test_schema_read_failure_returns_cannot_run_without_attach(self):
         import bead_schema
         target = self.runner.sprint_target(self.sprint)
@@ -310,21 +181,6 @@ class PourPlanTests(unittest.TestCase):
             "code": "BEAD_GROUPS_CANNOT_RUN", "message": "invalid schema response"})
         pour.assert_called_once_with(target, preview=True)
         self.runner.bd.run.assert_not_called()
-
-    def test_preview_has_no_write_authorization_and_persists_exact_request(self):
-        _, request, command = self.fixture.invoke(self.runner.sprint_target(self.sprint), self.fixture.receipt(), preview=True)
-        self.assertEqual(request["operation"], "preview_attach")
-        self.assertNotIn("pour_authorization", request)
-        self.assertEqual(command.call_args.args[0][:3], ["sc-compose", "bead", "preview-attach"])
-
-    def test_request_mode_does_not_leak_between_preview_and_apply(self):
-        target = self.runner.sprint_target(self.sprint)
-        for preview in (False, True, False, True):
-            with self.subTest(preview=preview):
-                _, request, _ = self.fixture.invoke(target, self.fixture.receipt(), preview=preview)
-                self.assertEqual(request["operation"], "preview_attach" if preview else "attach")
-                self.assertEqual("pour_authorization" in request, not preview)
-                self.assertFalse(hasattr(self.runner, "validate"))
 
     def test_closed_qa_refusal_is_checked_once_before_preview_with_noop_and_validate_exceptions(self):
         import bead_schema
@@ -380,47 +236,202 @@ class PourPlanTests(unittest.TestCase):
         self.assertIn(f"missing bead {self.sprint}.group-sanity", missing[0])
         self.assertEqual(applied_missing, [])
 
-    def test_prospective_json_plan_receives_its_dependencies(self):
-        plan = self.fixture.root / "plan.json"
-        nodes = [{"id": f"{self.sprint}.group-dev", "metadata": {"branch": "sprint/x-1"}}]
-        plan.write_text(json.dumps({"nodes": nodes}))
-        graph = {"plan_path": "plan.json", "ids": {"dev": nodes[0]["id"]},
-                 "edges": [{"from": "step:dev", "to": f"bead:{self.sprint}", "type": "parent-child"}]}
-        prospective = self.runner.prospective({"graph": graph})
-        self.assertEqual(prospective, [{**nodes[0], "dependencies": [{"type": "parent-child", "depends_on_id": self.sprint}]}])
-        self.assertEqual(json.loads(plan.read_text()), {"nodes": nodes})
 
-    def test_conflict_preview_prevents_attach_for_every_target_and_keeps_repair(self):
-        import bead_schema
-        second = self.fixture.sprint(number=2)
-        repair = f"bd dep add '{self.sprint}.group-qa' '{self.sprint}.group-dev' --type 'validates'"
-        error = {"code": "BEADS_GRAPH_EDGE_MISSING", "message": repair}
-        template = self.fixture.root / "template.toml.j2"
-        template.write_text("fixed input")
-        commands = []
 
-        def respond(argv, **kwargs):
-            request = json.loads(Path(argv[argv.index("--request") + 1]).read_text())
-            commands.append(request)
-            return self.fixture.receipt(error=error) if request["parent"] == self.sprint else self.fixture.receipt()
+def bd_workspace(root: Path) -> dict[str, str]:
+    """A real beads workspace at `root` on the CI-pinned embedded bd; returns the environment that reaches it."""
+    from test_templates import _embedded_git_env
+    bin_dir = root / "bin"
+    bin_dir.mkdir()
+    bd = bin_dir / ("bd.exe" if os.name == "nt" else "bd")
+    shutil.copy2(os.environ["ATM_TEST_BD"], bd)
+    env = _embedded_git_env(root)
+    env.update(HOME=str(root), PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+    for argv in (["git", "init", "-q"], [str(bd), "init", "--prefix", "t", "--non-interactive", "--quiet"]):
+        result = subprocess.run(argv, cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+        assert result.returncode == 0, result.stdout + result.stderr
+    return env
 
+
+@unittest.skipUnless(os.environ.get("ATM_TEST_BD"), "the CI-pinned embedded bd (ATM_TEST_BD) is required")
+class RealAttachTests(unittest.TestCase):
+    """bead-groups against the real sc-compose attach API and a real beads workspace: nothing here is faked."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        self.env = bd_workspace(root)
+        environ = patch.dict(os.environ, self.env, clear=True)
+        environ.start()
+        self.addCleanup(environ.stop)
+        self.fixture = PlanFixture(root)
+        self.runner = self.fixture.runner
+        self.sprint = self.fixture.sprint()
+        self.formula_dir = root / ".atm-bd/formula"
+        self.formula_dir.mkdir(parents=True)
+        for suffix in ("formula.toml.j2", "relations.json"):
+            shutil.copy2(SCRIPTS.parent / "formulas" / f"sprint-group.{suffix}", self.formula_dir / f"sprint-group.{suffix}")
+        self.import_rows({"id": self.sprint, "title": "x-1: the work", "issue_type": "task"})
+        self.ids = {step: f"{self.sprint}.group-{step}" for step in ("dev", "sanity", "qa")}
+        self.fixture.rows.pop(self.ids["qa"])  # the attach pours it; the bd stand-in answers only for the container
+
+    def bd(self, *args, expected=0):
+        result = subprocess.run(["bd", *args], cwd=self.fixture.root, env=self.env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result
+
+    def import_rows(self, *rows):
+        path = self.fixture.root / "rows.jsonl"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.bd("import", str(path))
+
+    def exists(self, bead):
+        return subprocess.run(["bd", "show", bead, "--json"], cwd=self.fixture.root, env=self.env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, check=False).returncode == 0
+
+    def request(self, target, preview):
+        stem = f"{target['id']}.{target['compose']['ref']}.{target['formula']}"
+        return json.loads((self.fixture.root / ".atm-bd/pour" / f"{stem}.request.json").read_text())
+
+    def main(self, *argv):
         with (patch.object(groups, "Run", return_value=self.runner),
               patch.object(groups.repo_config, "repo_root", return_value=self.fixture.root),
-              patch.object(groups.bead_formulas, "template", return_value=template),
-              patch.object(groups.subprocess, "run", side_effect=respond),
-              patch.object(bead_schema, "load_phase", return_value=[]),
-              patch.object(bead_schema, "validate_phase", return_value=[]),
-              patch.object(self.runner, "prospective", return_value=[]),
               redirect_stdout(io.StringIO()) as output):
-            code = groups.main(["--json", "--sprint", self.sprint, "--sprint", second])
-        report = json.loads(output.getvalue())
-        self.assertEqual(code, 2)
-        self.assertEqual(report["targets"][0]["error"]["code"], error["code"])
-        self.assertIn(repair, report["targets"][0]["error"]["message"])
-        self.assertEqual(len(commands), 2)
-        self.assertTrue(all(command["operation"] == "preview_attach" for command in commands))
-        self.assertTrue(all("pour_authorization" not in command for command in commands))
+            code = groups.main(["--json", *argv])
+        return code, json.loads(output.getvalue())
+
+    def test_attach_reports_created_existing_and_interrupted_groups(self):
+        target = self.runner.sprint_target(self.sprint)
+        for expected in (("created",) * 3, ("existing",) * 3, ("existing", "existing", "created")):
+            with self.subTest(actions=expected):
+                if expected[-1] == "created" and expected[0] == "existing":
+                    self.bd("delete", self.ids["qa"], "--force")
+                attachment = self.runner.pour(target, preview=False)
+                self.assertEqual(attachment["ids"], self.ids)
+                self.assertEqual([(n["id"], n["action"]) for n in attachment["nodes"]], list(zip(self.ids.values(), expected)))
+                request = self.request(target, preview=False)
+                self.assertEqual((request["parent"], request["ref"], request["operation"], request["pour_authorization"]),
+                                 (self.sprint, "group", "attach", "CreatePersistentBeads"))
+                self.assertEqual((request["compose_variables"], request["bead_variables"]), (target["compose"], {}))
+                self.assertTrue(all(self.exists(bead) for bead in self.ids.values()))
+                self.runner.bd.run.assert_not_called()
+
+    def test_preview_writes_nothing_and_request_mode_does_not_leak(self):
+        target = self.runner.sprint_target(self.sprint)
+        for preview in (True, False, True):
+            with self.subTest(preview=preview):
+                attachment = self.runner.pour(target, preview=preview)
+                request = self.request(target, preview)
+                self.assertEqual(request["operation"], "preview_attach" if preview else "attach")
+                self.assertEqual("pour_authorization" in request, not preview)
+                self.assertEqual({n["action"] for n in attachment["nodes"]}, {"create" if preview else "created"}
+                                 if not self.exists(self.ids["dev"]) or not preview else {"existing"})
+                self.assertFalse(hasattr(self.runner, "validate"))
+        self.assertTrue(self.exists(self.ids["dev"]))
+
+    def test_first_preview_creates_no_bead(self):
+        self.runner.pour(self.runner.sprint_target(self.sprint), preview=True)
+        self.assertFalse(any(self.exists(bead) for bead in self.ids.values()))
+
+    def test_unsupplied_variable_is_refused_with_template_and_variable(self):
+        path = self.formula_dir / "sprint-group.formula.toml.j2"
+        path.write_text(path.read_text().replace("Dev work for sprint", "{{{ extra }}} work for sprint"))
+        with self.assertRaises(groups.TargetError) as caught:
+            self.runner.pour(self.runner.sprint_target(self.sprint), preview=True)
+        self.assertEqual(caught.exception.code, "BEADS_RENDER_FAILED")
+        self.assertIn("undefined variable: extra", str(caught.exception))
+        self.assertIn("sprint-group.formula.toml.j2", str(caught.exception))
+
+    def test_main_checks_the_plan_before_applying_and_creates_only_the_missing_bead(self):
+        import bead_schema
+        self.runner.pour(self.runner.sprint_target(self.sprint), preview=False)
+        self.bd("delete", self.ids["qa"], "--force")
+        events, checked = [], []
+
+        def spy(name, call):
+            def recorded(request):
+                events.append(name)
+                return call(request)
+            return recorded
+
+        def validate(rows):
+            events.append("validate")
+            checked.extend(rows)
+            return []
+
+        with (patch.object(groups.beads, "preview_attach", spy("preview_attach", groups.beads.preview_attach)),
+              patch.object(groups.beads, "attach", spy("attach", groups.beads.attach)),
+              patch.object(bead_schema, "load_phase", return_value=[]),
+              patch.object(bead_schema, "validate_phase", side_effect=validate)):
+            code, report = self.main("--sprint", self.sprint)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(events, ["preview_attach", "validate", "attach"])
+        self.assertEqual([row["id"] for row in checked], [self.ids["qa"]])
+        self.assertEqual([(n["id"], n["action"]) for n in report["targets"][0]["nodes"]],
+                         [(self.ids["dev"], "existing"), (self.ids["sanity"], "existing"), (self.ids["qa"], "created")])
         self.runner.bd.run.assert_not_called()
+
+    def test_real_schema_rejects_a_rendered_sanity_without_branch_before_any_attach(self):
+        path = self.formula_dir / "sprint-group.formula.toml.j2"
+        head, sanity = path.read_text().split('id = "sanity"', 1)
+        path.write_text(head + 'id = "sanity"' + sanity.replace('branch = "{{{ branch }}}"\n', "", 1))
+        import bead_schema
+        for mode in ([], ["--validate"]):
+            with self.subTest(mode=mode):
+                operations = []
+
+                def spy(request, call=groups.beads.preview_attach):
+                    operations.append(request.operation)
+                    return call(request)
+
+                with (patch.object(groups.beads, "preview_attach", spy),
+                      patch.object(groups.beads, "attach", side_effect=AssertionError("attach after a schema problem")),
+                      patch.object(bead_schema, "load_phase", return_value=[])):
+                    code, report = self.main("--sprint", self.sprint, *mode)
+                self.assertEqual(code, groups.PROBLEMS)
+                self.assertTrue(report["schema_problems"])
+                self.assertTrue(any(problem.startswith(f"{self.ids['sanity']}: branch:")
+                                    for problem in report["targets"][0]["problems"]), report)
+                self.assertEqual(operations, ["preview_attach"])
+                self.assertFalse(any(self.exists(bead) for bead in self.ids.values()))
+
+    def test_prospective_plan_receives_its_dependencies(self):
+        attachment = self.runner.pour(self.runner.sprint_target(self.sprint), preview=True)
+        prospective = {node["id"]: node for node in self.runner.prospective(attachment)}
+        self.assertEqual(set(prospective), set(self.ids.values()))
+        self.assertIn({"type": "parent-child", "depends_on_id": self.sprint}, prospective[self.ids["dev"]]["dependencies"])
+        self.assertIn({"type": "validates", "depends_on_id": self.ids["dev"]}, prospective[self.ids["qa"]]["dependencies"])
+
+    def test_conflict_preview_prevents_attach_for_every_target(self):
+        import bead_schema
+        second = self.fixture.sprint(number=2)
+        self.fixture.rows.pop(f"{second}.group-qa")
+        # A bead sc-compose did not pour already sits at the first sprint's dev id.
+        self.import_rows({"id": second, "title": "x-2: the work", "issue_type": "task"},
+                         {"id": self.ids["dev"], "title": "hand-made", "issue_type": "task"})
+        with (patch.object(groups.beads, "attach", side_effect=AssertionError("attach after a refused preview")),
+              patch.object(bead_schema, "load_phase", return_value=[]),
+              patch.object(bead_schema, "validate_phase", return_value=[])):
+            code, report = self.main("--sprint", self.sprint, "--sprint", second)
+        self.assertEqual(code, 2)
+        error = report["targets"][0]["error"]
+        self.assertEqual(error["code"], "BEADS_GRAPH_CONFLICT", error)
+        self.assertIn(self.ids["dev"], error["message"])
+        self.assertFalse(self.exists(f"{second}.group-dev"))
+
+    def test_conflict_is_reported_and_its_receipt_retained(self):
+        target = self.runner.sprint_target(self.sprint)
+        self.runner.pour(target, preview=False)
+        path = self.formula_dir / "sprint-group.formula.toml.j2"
+        path.write_text(path.read_text().replace("Dev work for sprint", "Changed work for sprint"))
+        with self.assertRaises(groups.TargetError) as caught:
+            self.runner.pour(target, preview=True)
+        self.assertEqual(caught.exception.code, "BEADS_GRAPH_CONFLICT")
+        self.assertTrue(all(part in str(caught.exception) for part in (self.ids["dev"], "metadata.sc_compose_graph", "new ref")))
+        receipt = json.loads(next((self.fixture.root / ".atm-bd/pour").glob("*.preview-attach.receipt.json")).read_text())
+        self.assertEqual(receipt["outcome"], {"refused": {"code": "BEADS_GRAPH_CONFLICT"}})
 
 
 if __name__ == "__main__":
