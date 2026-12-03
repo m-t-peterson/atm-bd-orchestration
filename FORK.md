@@ -7,8 +7,9 @@ them before they are merged:
 | Pull request | Branch (on this fork only) | What it carries |
 |---|---|---|
 | A | `radiant/azure-origin-console-installer` | The console loads a non-GitHub origin with GitHub reads off, and installed lite phases; the full installer reads Azure DevOps origins (#512) |
+| C-core | `radiant/core-azure-repo-forms` (on v0.21.0 `2915271e`) | C's non-lite part: `REPO_FORMS`/`split_repo`, `providers.toml`, the tick, the profile installer and their `core/tests`; goes to `randlee/atm-bd-orchestration` |
 | B | `radiant/lite-fix-and-land` | Lite QA findings fixed and re-checked; land cascades a multi-layer stack to the trunk (U1, U2, U10) |
-| C | `radiant/lite-provider-commands` (on B) | Lite runs on Azure DevOps: the provider's commands in every assignment, a head-bound merge, refused failed completions, an honest Azure gate (U3-U6) |
+| C (C-lite is its lite paths) | `radiant/lite-provider-commands` (on B) | Lite runs on Azure DevOps: the provider's commands in every assignment, a head-bound merge, refused failed completions, an honest Azure gate (U3-U6) |
 
 Since Rand's v0.21.0 (`2915271e`) moved atm-bd-lite to `randlee/atm-bd`, the pull requests are split: A (rebased on
 v0.21.0) and C's core part (`radiant/core-azure-repo-forms`) go to `randlee/atm-bd-orchestration`; B and C's lite part
@@ -33,7 +34,9 @@ Radiant's rule is that every change to this pack goes upstream as a proposal and
 - **What is pinned.** Only this branch's tip, the commit that last changes this file and nothing else, by Radiant's lite team (`atm-bd-orchestration-lite`
   in sc-radiant's `tools/registry.json`, an `unreleased-commit:` pin naming ADR-SYS-0055). Radiant's other teams stay
   on Rand's releases.
-- **Where it lives.** Only on this fork, which holds only branches A, B, C and this union branch. Nothing is pushed to
+- **Where it lives.** Only on this fork, which holds only branches A, C-core, B and C (C-lite is C's lite paths) and this union branch
+  (`radiant/azure-origin-console-installer`, `radiant/core-azure-repo-forms`, `radiant/lite-fix-and-land`,
+  `radiant/lite-provider-commands`, `radiant/lite-azure-pin`). Nothing is pushed to
   `randlee/atm-bd-orchestration`; the changes reach it only as the pull requests above.
 - **Lifecycle.** While Rand's releases lack Azure DevOps support for the lite profile, this branch is kept and rebased
   onto each new release, and the lite pin moves to the rebased commit. Once Rand merges the pull requests or ships an
