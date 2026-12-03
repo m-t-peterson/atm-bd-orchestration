@@ -238,6 +238,14 @@ class PourPlanTests(unittest.TestCase):
 
 
 
+def run_bounded(argv: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+    """subprocess.run with a failure-only deadline; a hung command fails with what it printed."""
+    try:
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=120, **kwargs)
+    except subprocess.TimeoutExpired as expired:
+        raise AssertionError(f"{argv} did not finish in 120s\nstdout: {expired.stdout!r}\nstderr: {expired.stderr!r}") from expired
+
+
 def bd_workspace(root: Path) -> dict[str, str]:
     """A real beads workspace at `root` on the CI-pinned embedded bd; returns the environment that reaches it."""
     from test_templates import _embedded_git_env
@@ -248,7 +256,7 @@ def bd_workspace(root: Path) -> dict[str, str]:
     env = _embedded_git_env(root)
     env.update(HOME=str(root), PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
     for argv in (["git", "init", "-q"], [str(bd), "init", "--prefix", "t", "--non-interactive", "--quiet"]):
-        result = subprocess.run(argv, cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+        result = run_bounded(argv, cwd=root, env=env)
         assert result.returncode == 0, result.stdout + result.stderr
     return env
 
@@ -277,8 +285,7 @@ class RealAttachTests(unittest.TestCase):
         self.fixture.rows.pop(self.ids["qa"])  # the attach pours it; the bd stand-in answers only for the container
 
     def bd(self, *args, expected=0):
-        result = subprocess.run(["bd", *args], cwd=self.fixture.root, env=self.env, stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, check=False)
+        result = run_bounded(["bd", *args], cwd=self.fixture.root, env=self.env)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 
@@ -288,8 +295,7 @@ class RealAttachTests(unittest.TestCase):
         self.bd("import", str(path))
 
     def exists(self, bead):
-        return subprocess.run(["bd", "show", bead, "--json"], cwd=self.fixture.root, env=self.env, stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, check=False).returncode == 0
+        return run_bounded(["bd", "show", bead, "--json"], cwd=self.fixture.root, env=self.env).returncode == 0
 
     def request(self, target, preview):
         stem = f"{target['id']}.{target['compose']['ref']}.{target['formula']}"
