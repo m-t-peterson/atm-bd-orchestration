@@ -44,7 +44,8 @@ Radiant's rule is that every change to this pack goes upstream as a proposal and
   (`radiant/azure-origin-console-installer`, `radiant/core-azure-repo-forms`, `radiant/lite-fix-and-land`,
   `radiant/lite-provider-commands`, `radiant/lite-azure-pin`). Nothing is pushed to
   `randlee/atm-bd-orchestration`; the changes reach it only as the pull requests above.
-- **Lifecycle.** While Rand's releases lack Azure DevOps support for the lite profile, this branch is kept and rebased
-  onto each new release, and the lite pin moves to the rebased commit. Once Rand merges the pull requests or ships an
-  equivalent release, the lite team is repinned to that release, this fork is deleted, and the exception ends
-  (sc-radiant ANC-018).
+- **Lifecycle.** The union stays on release 0.20.2 (`c74672b8`), the last `atm-bd-orchestration` release that ships
+  lite, and is never rebased onto an `atm-bd-orchestration` release at or above v0.21.0: that installer deletes an
+  installed lite copy (sc-radiant ADR-SYS-0055, REQ-SAF-0006, and its `05-upstream-integration.md` lite row). Once Rand
+  merges the pull requests or ships an equivalent release, the lite team is repinned to that release, this fork is
+  deleted, and the exception ends (sc-radiant ANC-018).
